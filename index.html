@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F1419" id="metaThemeColor" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ClearLog" />
+  <meta name="description" content="Quickly log smoking cravings and smoked events, backfill history, and visualize daily patterns and trends over time." />
+  <title>ClearLog — Craving & Smoke Tracker</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22">
+            <path d="M3 18 C7 18, 9 9, 13.5 9 C18 9, 19 22, 23 22 C26 22, 27.5 16, 29 14" fill="none" stroke="var(--teal)" stroke-width="2.8" stroke-linecap="round"/>
+            <circle cx="13.5" cy="9" r="2.8" fill="var(--craving)"/>
+            <circle cx="23" cy="22" r="2.6" fill="var(--smoke)"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">ClearLog</h1>
+          <p class="brand-sub" id="headerSubtitle">Craving & Smoke Tracker</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button class="icon-btn" id="btnInstallTop" title="Install app" aria-label="Install app" hidden>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="btnOpenSettings" title="Settings & Data" aria-label="Settings and data">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Sample Data Banner -->
+    <div class="sample-banner" id="sampleBanner" hidden>
+      <span>Previewing sample 30-day data</span>
+      <button class="text-btn" id="btnClearSampleBanner">Remove</button>
+    </div>
+
+    <!-- Main Content Views -->
+    <main class="app-main">
+      <!-- ==================== TRACK VIEW ==================== -->
+      <section class="view is-active" id="view-track" aria-label="Track">
+        <div class="card hero-card">
+          <div class="hero-top">
+            <div>
+              <span class="eyebrow">Time since last smoke</span>
+              <div class="hero-timer" id="sinceLastSmoke">—</div>
+            </div>
+            <div class="hero-side">
+              <span class="eyebrow">Last craving</span>
+              <div class="hero-subval" id="sinceLastCraving">—</div>
+            </div>
+          </div>
+          <div class="goal-wrap" id="goalWrap" hidden>
+            <div class="goal-meta">
+              <span>Daily smoke goal</span>
+              <span id="goalText">0 / 5</span>
+            </div>
+            <div class="goal-track">
+              <div class="goal-fill" id="goalFill" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stat-grid-2">
+          <div class="card stat-card stat-craving">
+            <div class="stat-label"><span class="dot dot-craving-bg"></span>Cravings today</div>
+            <div class="stat-value" id="todayCravings">0</div>
+            <div class="stat-meta" id="todayCravingsSub">vs 0 yesterday</div>
+          </div>
+          <div class="card stat-card stat-smoke">
+            <div class="stat-label"><span class="dot dot-smoke-bg"></span>Smoked today</div>
+            <div class="stat-value" id="todaySmokes">0</div>
+            <div class="stat-meta" id="todaySmokesSub">vs 0 yesterday</div>
+          </div>
+        </div>
+
+        <!-- Two Quick One-Tap Buttons -->
+        <div class="quick-actions" role="group" aria-label="Quick log buttons">
+          <button class="quick-btn quick-btn-craving" id="btnQuickCraving" type="button">
+            <span class="quick-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12L13 2z"/>
+              </svg>
+            </span>
+            <span class="quick-title">Craving</span>
+            <span class="quick-hint">Tap to log now</span>
+          </button>
+
+          <button class="quick-btn quick-btn-smoke" id="btnQuickSmoke" type="button">
+            <span class="quick-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22c4.4 0 7-3 7-7 0-4.2-3.4-6.4-4.5-10.5-1.2 1.8-2.3 3.1-3.2 4.8-.6-1.2-.8-2.3-.8-3.8C7.4 8.2 5 11.4 5 15c0 4 2.6 7 7 7z"/>
+              </svg>
+            </span>
+            <span class="quick-title">Smoked</span>
+            <span class="quick-hint">Tap to log now</span>
+          </button>
+        </div>
+
+        <button class="btn-secondary btn-full btn-add-history" id="btnAddHistoryHome" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
+          </svg>
+          Add Past Event (Backfill History)
+        </button>
+
+        <!-- Today's 24h Distribution Strip -->
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">Today's timeline</h2>
+            <div class="mini-legend">
+              <span><i class="dot dot-craving-bg"></i>Craving</span>
+              <span><i class="dot dot-smoke-bg"></i>Smoked</span>
+            </div>
+          </div>
+          <div id="todayStripContainer"></div>
+        </div>
+
+        <!-- Recent Today List -->
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">Recent logs</h2>
+            <button class="text-btn" id="btnViewAllHistory">See all</button>
+          </div>
+          <div class="event-list" id="recentList"></div>
+        </div>
+      </section>
+
+      <!-- ==================== INSIGHTS VIEW ==================== -->
+      <section class="view" id="view-insights" aria-label="Insights">
+        <div class="controls-bar">
+          <div class="pill-group" id="insightRangeGroup" role="tablist" aria-label="Time range">
+            <button class="pill" data-range="7">7D</button>
+            <button class="pill" data-range="14">14D</button>
+            <button class="pill is-active" data-range="30">30D</button>
+            <button class="pill" data-range="90">90D</button>
+            <button class="pill" data-range="0">All</button>
+          </div>
+          <div class="pill-group pill-group-sm" id="insightSeriesGroup" role="tablist" aria-label="Event series">
+            <button class="pill is-active" data-series="both">Both</button>
+            <button class="pill" data-series="craving">Cravings</button>
+            <button class="pill" data-series="smoke">Smoked</button>
+          </div>
+        </div>
+
+        <!-- Distribution Over the Day -->
+        <div class="card chart-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Distribution over the day</h2>
+              <p class="card-sub" id="hourlySub">When cravings & smoking happen most</p>
+            </div>
+            <div class="seg-mini" id="distViewToggle">
+              <button class="is-active" data-dist-view="hourly">24h</button>
+              <button data-dist-view="blocks">Blocks</button>
+            </div>
+          </div>
+          <div class="chart-toolbar" id="hourlyMetricRow">
+            <div class="mini-legend">
+              <span><i class="dot dot-craving-bg"></i>Cravings</span>
+              <span><i class="dot dot-smoke-bg"></i>Smoked</span>
+            </div>
+            <div class="seg-mini" id="hourlyMetricToggle">
+              <button class="is-active" data-metric="total">Total</button>
+              <button data-metric="avg">Avg/day</button>
+            </div>
+          </div>
+          <div class="chart-readout" id="hourlyReadout">Tap any hour bar to inspect counts</div>
+          <div class="chart-box" id="hourlyChartBox"></div>
+          <div class="insight-chips" id="peakChips"></div>
+        </div>
+
+        <!-- Trend Over Time -->
+        <div class="card chart-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Trend over time</h2>
+              <p class="card-sub" id="trendSub">Daily totals with moving average</p>
+            </div>
+          </div>
+          <div class="delta-row" id="trendDeltas"></div>
+          <div class="chart-readout" id="trendReadout">Tap or drag across the chart to inspect a day</div>
+          <div class="chart-box" id="trendChartBox"></div>
+        </div>
+
+        <!-- Summary Metrics -->
+        <div class="stat-grid-3">
+          <div class="card mini-stat">
+            <span class="mini-stat-label">Longest gap</span>
+            <strong class="mini-stat-val" id="statLongestGap">—</strong>
+          </div>
+          <div class="card mini-stat">
+            <span class="mini-stat-label">Avg smoke gap</span>
+            <strong class="mini-stat-val" id="statAvgGap">—</strong>
+          </div>
+          <div class="card mini-stat">
+            <span class="mini-stat-label">Avg intensity</span>
+            <strong class="mini-stat-val" id="statAvgIntensity">—</strong>
+          </div>
+        </div>
+
+        <!-- Day of Week Pattern -->
+        <div class="card chart-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">By day of week</h2>
+              <p class="card-sub">Workday vs weekend rhythm</p>
+            </div>
+          </div>
+          <div class="chart-box" id="weekdayChartBox"></div>
+        </div>
+
+        <!-- Top Triggers -->
+        <div class="card chart-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Top triggers</h2>
+              <p class="card-sub">Cravings / Smoked when tagged</p>
+            </div>
+          </div>
+          <div class="chart-box" id="triggerChartBox"></div>
+        </div>
+
+        <!-- Empty data helper on insights -->
+        <div class="card empty-insights-card" id="insightsSampleCard" hidden>
+          <p class="card-sub">Want to see how these charts look with a month of realistic patterns?</p>
+          <button class="btn-secondary btn-full" id="btnLoadSampleInsights" type="button">Load 30-day sample preview</button>
+        </div>
+      </section>
+
+      <!-- ==================== HISTORY VIEW ==================== -->
+      <section class="view" id="view-history" aria-label="History">
+        <div class="history-toolbar">
+          <div class="pill-group" id="historyFilterGroup">
+            <button class="pill is-active" data-filter="all">All</button>
+            <button class="pill" data-filter="craving">Cravings</button>
+            <button class="pill" data-filter="smoke">Smoked</button>
+          </div>
+          <button class="btn-primary-sm" id="btnAddHistoryTab" type="button">+ Add</button>
+        </div>
+        <div class="history-search-wrap">
+          <input type="search" id="historySearch" class="input" placeholder="Search notes or triggers…" aria-label="Search history" />
+        </div>
+        <div id="historyListContainer"></div>
+      </section>
+    </main>
+
+    <!-- Toast / Undo Snackbar -->
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden>
+      <span class="toast-msg" id="toastMsg"></span>
+      <div class="toast-actions" id="toastActions"></div>
+    </div>
+
+    <!-- Bottom Navigation -->
+    <nav class="bottom-nav" aria-label="Primary navigation">
+      <button class="nav-item is-active" data-tab="track" type="button">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>
+        </svg>
+        <span>Track</span>
+      </button>
+      <button class="nav-item" data-tab="insights" type="button">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>
+        </svg>
+        <span>Insights</span>
+      </button>
+      <button class="nav-item" data-tab="history" type="button">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>
+        </svg>
+        <span>History</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ==================== ADD / EDIT EVENT SHEET ==================== -->
+  <div class="sheet-backdrop" id="eventSheetBackdrop" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="eventSheetTitle">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h2 id="eventSheetTitle">Add Event</h2>
+        <button class="icon-btn" id="btnCloseEventSheet" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <form id="eventForm" class="sheet-body">
+        <input type="hidden" id="evtId" />
+
+        <div class="type-switch" role="radiogroup" aria-label="Event type">
+          <button type="button" class="type-opt is-active" data-evt-type="craving">
+            <i class="dot dot-craving-bg"></i> Craving
+          </button>
+          <button type="button" class="type-opt" data-evt-type="smoke">
+            <i class="dot dot-smoke-bg"></i> Smoked
+          </button>
+        </div>
+
+        <div class="field">
+          <label class="field-label">When did this happen?</label>
+          <div class="quick-time-chips" id="quickTimeChips">
+            <button type="button" class="chip" data-offset="0">Now</button>
+            <button type="button" class="chip" data-offset="15">15m ago</button>
+            <button type="button" class="chip" data-offset="30">30m ago</button>
+            <button type="button" class="chip" data-offset="60">1h ago</button>
+            <button type="button" class="chip" data-offset="180">3h ago</button>
+            <button type="button" class="chip" data-offset="yesterday">Yesterday</button>
+          </div>
+          <div class="datetime-row">
+            <input type="date" id="evtDate" class="input" required aria-label="Date" />
+            <input type="time" id="evtTime" class="input" required aria-label="Time" />
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label-row">
+            <label class="field-label">Intensity <span class="opt">(optional)</span></label>
+            <span class="field-val" id="intensityLabel">Not set</span>
+          </div>
+          <div class="intensity-row" id="intensityRow">
+            <button type="button" class="int-btn" data-int="1">1</button>
+            <button type="button" class="int-btn" data-int="2">2</button>
+            <button type="button" class="int-btn" data-int="3">3</button>
+            <button type="button" class="int-btn" data-int="4">4</button>
+            <button type="button" class="int-btn" data-int="5">5</button>
+          </div>
+          <div class="int-scale-hint"><span>Mild</span><span>Strong</span></div>
+        </div>
+
+        <div class="field">
+          <label class="field-label">Trigger <span class="opt">(optional)</span></label>
+          <div class="trigger-chips" id="triggerChips"></div>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="evtNote">Note <span class="opt">(optional)</span></label>
+          <input type="text" id="evtNote" class="input" maxlength="200" placeholder="e.g., After morning coffee, felt stressed…" />
+        </div>
+
+        <div class="sheet-footer">
+          <button type="button" class="btn-danger-ghost" id="btnDeleteEvent" hidden>Delete</button>
+          <button type="submit" class="btn-primary flex-1" id="btnSaveEvent">Save Event</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== SETTINGS & DATA SHEET ==================== -->
+  <div class="sheet-backdrop" id="settingsSheetBackdrop" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h2 id="settingsTitle">Settings & Data</h2>
+        <button class="icon-btn" id="btnCloseSettingsSheet" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="sheet-body settings-body">
+        <div class="setting-row" id="installCard" hidden>
+          <div>
+            <div class="setting-title">Install on Android</div>
+            <div class="setting-desc">Add ClearLog to your home screen for offline access & quick shortcuts.</div>
+          </div>
+          <button class="btn-primary-sm" id="btnInstallSettings" type="button">Install</button>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Theme</div>
+            <div class="setting-desc">Appearance preference</div>
+          </div>
+          <div class="seg-mini" id="themeToggle">
+            <button data-theme-val="dark">Dark</button>
+            <button data-theme-val="light">Light</button>
+            <button data-theme-val="system">Auto</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Daily smoke goal</div>
+            <div class="setting-desc">Optional max cigarettes/day</div>
+          </div>
+          <input type="number" id="settingGoal" class="input input-num" min="0" max="100" placeholder="Off" aria-label="Daily smoke goal" />
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">24-hour clock</div>
+            <div class="setting-desc">Display times as 14:30 vs 2:30 PM</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="setting24h" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Tap vibration</div>
+            <div class="setting-desc">Gentle haptic pulse on quick log</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="settingHaptics" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="divider"></div>
+        <h3 class="section-mini-title">Backup & Data</h3>
+        <div class="data-btn-grid">
+          <button class="btn-secondary" id="btnExportJSON" type="button">Export JSON</button>
+          <button class="btn-secondary" id="btnExportCSV" type="button">Export CSV</button>
+          <button class="btn-secondary" id="btnImportJSON" type="button">Import JSON</button>
+          <button class="btn-secondary" id="btnLoadSampleSettings" type="button">Load Sample</button>
+        </div>
+        <input type="file" id="importFileInput" accept="application/json,.json" hidden />
+
+        <div class="danger-zone">
+          <button class="btn-danger-ghost btn-full" id="btnClearSample" type="button" hidden>Remove Sample Preview Data</button>
+          <button class="btn-danger-ghost btn-full" id="btnClearAll" type="button">Clear All Local Data</button>
+        </div>
+
+        <p class="privacy-note">All logs are stored privately on this device (IndexedDB) and work 100% offline. No account or server required.</p>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

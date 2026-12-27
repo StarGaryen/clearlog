@@ -1,0 +1,864 @@
+// ClearLog — main application controller.
+
+import {
+  DEFAULT_SETTINGS,
+  getAllEvents,
+  addEvent,
+  addEventsBulk,
+  updateEvent,
+  deleteEvent,
+  clearSampleEvents,
+  clearAllEvents,
+  getSettings,
+  saveSettings,
+  buildExportJSON,
+  buildExportCSV,
+} from './db.js';
+import {
+  TRIGGERS,
+  toLocalDateKey,
+  toDateInputValue,
+  toTimeInputValue,
+  combineDateAndTime,
+  formatTime,
+  formatHourRange,
+  formatDayHeading,
+  formatDuration,
+  computeTodayStats,
+  computeHourlyDistribution,
+  computeTimeBlockDistribution,
+  computeDailyTrend,
+  computeWeekdayDistribution,
+  computeTriggerStats,
+  computeGapAndSummaryStats,
+} from './analytics.js';
+import {
+  renderMiniTodayStrip,
+  renderHourlyChart,
+  renderTimeBlocksChart,
+  renderTrendChart,
+  renderWeekdayChart,
+  renderTriggerChart,
+} from './charts.js';
+import { generateSampleEvents } from './sample.js';
+
+const INTENSITY_LABELS = {
+  1: '1 · Very mild',
+  2: '2 · Mild',
+  3: '3 · Moderate',
+  4: '4 · Strong',
+  5: '5 · Intense',
+};
+
+const state = {
+  events: [],
+  settings: { ...DEFAULT_SETTINGS },
+  activeTab: 'track',
+  // Insights filters
+  insightRange: 30,
+  insightSeries: 'both',
+  distView: 'hourly', // 'hourly' | 'blocks'
+  hourlyMetric: 'total', // 'total' | 'avg'
+  // History filters
+  historyFilter: 'all',
+  historySearch: '',
+  // Modal form state
+  editingId: null,
+  formType: 'craving',
+  formIntensity: null,
+  formTrigger: null,
+  // Install prompt
+  deferredInstallPrompt: null,
+  toastTimer: null,
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function haptic(ms = 22) {
+  if (state.settings.haptics && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(ms);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function applyTheme() {
+  const pref = state.settings.theme || 'dark';
+  let resolved = pref;
+  if (pref === 'system') {
+    resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+  document.documentElement.setAttribute('data-theme', resolved);
+  const meta = $('#metaThemeColor');
+  if (meta) meta.setAttribute('content', resolved === 'light' ? '#f5f3ee' : '#0f1419');
+  $$('#themeToggle button').forEach((b) => b.classList.toggle('is-active', b.dataset.themeVal === pref));
+}
+
+function showToast(msg, actions = [], durationMs = 4500) {
+  const el = $('#toast');
+  const msgEl = $('#toastMsg');
+  const actEl = $('#toastActions');
+  msgEl.textContent = msg;
+  actEl.innerHTML = '';
+
+  for (const a of actions) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `toast-btn${a.undo ? ' is-undo' : ''}`;
+    btn.textContent = a.label;
+    btn.addEventListener('click', async () => {
+      hideToast();
+      await a.onClick();
+    });
+    actEl.appendChild(btn);
+  }
+
+  el.hidden = false;
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(hideToast, durationMs);
+}
+
+function hideToast() {
+  clearTimeout(state.toastTimer);
+  $('#toast').hidden = true;
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  $$('.view').forEach((v) => v.classList.toggle('is-active', v.id === `view-${tab}`));
+  $$('.nav-item').forEach((n) => n.classList.toggle('is-active', n.dataset.tab === tab));
+  renderActiveView();
+  window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+function hasSampleData() {
+  return state.events.some((e) => e.isSample);
+}
+
+function updateHeaderAndBanner() {
+  const now = new Date();
+  const dateLabel = now.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  $('#headerSubtitle').textContent = dateLabel;
+  const sample = hasSampleData();
+  $('#sampleBanner').hidden = !sample;
+  $('#btnClearSample').hidden = !sample;
+}
+
+function renderActiveView() {
+  updateHeaderAndBanner();
+  if (state.activeTab === 'track') renderTrackView();
+  else if (state.activeTab === 'insights') renderInsightsView();
+  else if (state.activeTab === 'history') renderHistoryView();
+}
+
+function createEventRow(e, showDate = false) {
+  const isCrave = e.type === 'craving';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'event-item';
+  const pips = e.intensity
+    ? `<span class="int-pips" aria-label="Intensity ${e.intensity} of 5">${[1, 2, 3, 4, 5]
+        .map((n) => `<i class="int-pip${n <= e.intensity ? ' on' : ''}"></i>`)
+        .join('')}</span>`
+    : '';
+  const iconSvg = isCrave
+    ? `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12L13 2z"/></svg>`
+    : `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22c4.4 0 7-3 7-7 0-4.2-3.4-6.4-4.5-10.5-1.2 1.8-2.3 3.1-3.2 4.8-.6-1.2-.8-2.3-.8-3.8C7.4 8.2 5 11.4 5 15c0 4 2.6 7 7 7z"/></svg>`;
+
+  const dateStr = showDate ? formatDayHeading(toLocalDateKey(e.timestamp)) : '';
+  btn.innerHTML = `
+    <span class="evt-badge ${isCrave ? 'is-craving' : 'is-smoke'}">${iconSvg}</span>
+    <span class="evt-main">
+      <span class="evt-title-row">
+        <span class="evt-type">${isCrave ? 'Craving' : 'Smoked'}</span>
+        ${pips}
+        ${e.trigger ? `<span class="evt-tag">${escHtml(e.trigger)}</span>` : ''}
+      </span>
+      ${e.note ? `<span class="evt-note">${escHtml(e.note)}</span>` : ''}
+    </span>
+    <span class="evt-time-col">
+      <div class="evt-time">${formatTime(e.timestamp, state.settings.use24h)}</div>
+      ${showDate ? `<div class="evt-date-sm">${escHtml(dateStr)}</div>` : ''}
+    </span>
+  `;
+  btn.addEventListener('click', () => openEditModal(e));
+  return btn;
+}
+
+function renderTrackView() {
+  const now = Date.now();
+  const stats = computeTodayStats(state.events, now);
+  $('#sinceLastSmoke').textContent = stats.sinceLastSmokeMs !== null ? formatDuration(stats.sinceLastSmokeMs) : 'None yet';
+  $('#sinceLastCraving').textContent = stats.sinceLastCravingMs !== null ? formatDuration(stats.sinceLastCravingMs) : '—';
+  $('#todayCravings').textContent = String(stats.cravingsToday);
+  $('#todaySmokes').textContent = String(stats.smokesToday);
+  $('#todayCravingsSub').textContent = `vs ${stats.cravingsYesterday} yesterday`;
+  $('#todaySmokesSub').textContent = `vs ${stats.smokesYesterday} yesterday`;
+
+  // Daily goal progress
+  const goal = state.settings.dailySmokeGoal;
+  const goalWrap = $('#goalWrap');
+  if (goal && goal > 0) {
+    goalWrap.hidden = false;
+    $('#goalText').textContent = `${stats.smokesToday} / ${goal} smoked`;
+    const pct = Math.min(100, (stats.smokesToday / goal) * 100);
+    const fill = $('#goalFill');
+    fill.style.width = `${pct}%`;
+    fill.classList.toggle('is-over', stats.smokesToday > goal);
+  } else {
+    goalWrap.hidden = true;
+  }
+
+  // Today's 24h timeline strip
+  const todayKey = toLocalDateKey(now);
+  const todayEvents = state.events.filter((e) => toLocalDateKey(e.timestamp) === todayKey);
+  renderMiniTodayStrip($('#todayStripContainer'), todayEvents, state.settings.use24h);
+
+  // Recent 4 events
+  const listEl = $('#recentList');
+  listEl.innerHTML = '';
+  const recent = state.events.slice(0, 4);
+  if (recent.length === 0) {
+    listEl.innerHTML = `
+      <div class="empty-state" style="padding:18px 14px; border-style:dashed;">
+        <p style="margin-bottom:0;">No logs yet. Tap <strong>Craving</strong> or <strong>Smoked</strong> above whenever one happens — or backfill past events.</p>
+      </div>`;
+  } else {
+    for (const e of recent) {
+      const isToday = toLocalDateKey(e.timestamp) === todayKey;
+      listEl.appendChild(createEventRow(e, !isToday));
+    }
+  }
+}
+
+function renderInsightsView() {
+  const now = Date.now();
+  const days = state.insightRange;
+  const mode = state.insightSeries;
+  const use24h = state.settings.use24h;
+
+  // Toggle active pills
+  $$('#insightRangeGroup .pill').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.range) === days));
+  $$('#insightSeriesGroup .pill').forEach((b) => b.classList.toggle('is-active', b.dataset.series === mode));
+  $$('#distViewToggle button').forEach((b) => b.classList.toggle('is-active', b.dataset.distView === state.distView));
+  $$('#hourlyMetricToggle button').forEach((b) => b.classList.toggle('is-active', b.dataset.metric === state.hourlyMetric));
+  $('#hourlyMetricToggle').style.visibility = state.distView === 'hourly' ? 'visible' : 'hidden';
+
+  // Hourly or Time-Block distribution
+  const hourlyDist = computeHourlyDistribution(state.events, days, now);
+  const rangeLabel = days > 0 ? `Last ${days} days` : 'All time';
+  $('#hourlySub').textContent = `${rangeLabel} · ${hourlyDist.totalCravings} cravings, ${hourlyDist.totalSmokes} smoked`;
+
+  if (state.distView === 'hourly') {
+    $('#hourlyReadout').hidden = false;
+    renderHourlyChart($('#hourlyChartBox'), $('#hourlyReadout'), hourlyDist, {
+      mode,
+      metric: state.hourlyMetric,
+      use24h,
+    });
+  } else {
+    $('#hourlyReadout').hidden = true;
+    const blockDist = computeTimeBlockDistribution(state.events, days, now);
+    renderTimeBlocksChart($('#hourlyChartBox'), blockDist, { mode });
+  }
+
+  // Peak hour chips
+  const chipsEl = $('#peakChips');
+  chipsEl.innerHTML = '';
+  if (hourlyDist.peakCravingHour !== null && (mode === 'both' || mode === 'craving')) {
+    const chip = document.createElement('span');
+    chip.className = 'info-chip is-crave';
+    chip.textContent = `Peak craving: ${formatHourRange(hourlyDist.peakCravingHour, use24h)}`;
+    chipsEl.appendChild(chip);
+  }
+  if (hourlyDist.peakSmokeHour !== null && (mode === 'both' || mode === 'smoke')) {
+    const chip = document.createElement('span');
+    chip.className = 'info-chip is-warn';
+    chip.textContent = `Peak smoke: ${formatHourRange(hourlyDist.peakSmokeHour, use24h)}`;
+    chipsEl.appendChild(chip);
+  }
+
+  // Trend over time
+  const trend = computeDailyTrend(state.events, days, now);
+  $('#trendSub').textContent = `${days > 0 ? `Last ${days} days` : `${trend.numDays} days`} · Avg ${trend.cravingAvgPerDay.toFixed(1)} cravings / ${trend.smokeAvgPerDay.toFixed(1)} smoked per day`;
+
+  const deltaEl = $('#trendDeltas');
+  deltaEl.innerHTML = '';
+  const addDelta = (label, pct, suffix) => {
+    if (pct === null || pct === undefined) return;
+    const chip = document.createElement('span');
+    const down = pct < 0;
+    const arrow = pct < 0 ? '↓' : pct > 0 ? '↑' : '→';
+    chip.className = `info-chip ${down ? 'is-good' : pct > 0 ? 'is-warn' : ''}`;
+    chip.textContent = `${label} ${arrow} ${Math.abs(pct)}% ${suffix}`;
+    deltaEl.appendChild(chip);
+  };
+  if (trend.hasPrevData && days > 0) {
+    if (mode === 'both' || mode === 'smoke') addDelta('Smoked', trend.smokeDeltaPct, `vs prior ${days}d`);
+    if (mode === 'both' || mode === 'craving') addDelta('Cravings', trend.cravingDeltaPct, `vs prior ${days}d`);
+  } else if (trend.points.length >= 6 && (trend.currCravings + trend.currSmokes) > 0) {
+    // Compare recent half vs earlier half of the selected window
+    const mid = Math.floor(trend.points.length / 2);
+    const early = trend.points.slice(0, mid);
+    const recent = trend.points.slice(mid);
+    const sum = (arr, k) => arr.reduce((s, p) => s + p[k], 0);
+    const avgPct = (rArr, eArr, k) => {
+      const eAvg = sum(eArr, k) / Math.max(1, eArr.length);
+      const rAvg = sum(rArr, k) / Math.max(1, rArr.length);
+      if (eAvg === 0) return rAvg === 0 ? 0 : null;
+      return Math.round(((rAvg - eAvg) / eAvg) * 100);
+    };
+    const suffix = `recent vs early ${recent.length}d`;
+    if (mode === 'both' || mode === 'smoke') addDelta('Smoked', avgPct(recent, early, 'smokes'), suffix);
+    if (mode === 'both' || mode === 'craving') addDelta('Cravings', avgPct(recent, early, 'cravings'), suffix);
+  }
+
+  renderTrendChart($('#trendChartBox'), $('#trendReadout'), trend, { mode });
+
+  // Summary metrics
+  const summary = computeGapAndSummaryStats(state.events, now);
+  $('#statLongestGap').textContent = formatDuration(summary.longestSmokeFreeMs);
+  $('#statAvgGap').textContent = formatDuration(summary.avgGapBetweenSmokesMs);
+  $('#statAvgIntensity').textContent = summary.avgCravingIntensity ? `${summary.avgCravingIntensity.toFixed(1)}/5` : '—';
+
+  // Weekday pattern & Triggers
+  renderWeekdayChart($('#weekdayChartBox'), computeWeekdayDistribution(state.events, days, now));
+  renderTriggerChart($('#triggerChartBox'), computeTriggerStats(state.events, days, now));
+
+  // Show helper to load sample data when completely empty
+  $('#insightsSampleCard').hidden = state.events.length > 0;
+}
+
+function renderHistoryView() {
+  const container = $('#historyListContainer');
+  container.innerHTML = '';
+  const q = state.historySearch.trim().toLowerCase();
+  const filter = state.historyFilter;
+
+  $$('#historyFilterGroup .pill').forEach((b) => b.classList.toggle('is-active', b.dataset.filter === filter));
+
+  const filtered = state.events.filter((e) => {
+    if (filter !== 'all' && e.type !== filter) return false;
+    if (q) {
+      const hay = `${e.type} ${e.trigger || ''} ${e.note || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    if (state.events.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <h3>No history recorded yet</h3>
+          <p>Use the quick buttons on the Track tab, backfill past events manually, or preview the charts with sample data.</p>
+          <div class="empty-state-actions">
+            <button type="button" class="btn-primary" id="btnEmptyAddHistory">Add Past Event</button>
+            <button type="button" class="btn-secondary" id="btnEmptyLoadSample">Load 30-day sample preview</button>
+          </div>
+        </div>`;
+      $('#btnEmptyAddHistory').addEventListener('click', () => openAddModal());
+      $('#btnEmptyLoadSample').addEventListener('click', handleLoadSample);
+    } else {
+      container.innerHTML = `
+        <div class="empty-state">
+          <h3>No matching entries</h3>
+          <p>Try clearing the search or switching filters.</p>
+        </div>`;
+    }
+    return;
+  }
+
+  // Group by local day
+  const groups = new Map();
+  for (const e of filtered) {
+    const key = toLocalDateKey(e.timestamp);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
+  }
+
+  const now = Date.now();
+  for (const [dateKey, items] of groups.entries()) {
+    const cCount = items.filter((e) => e.type === 'craving').length;
+    const sCount = items.filter((e) => e.type === 'smoke').length;
+    const sec = document.createElement('div');
+    sec.className = 'day-group';
+    sec.innerHTML = `
+      <div class="day-group-head">
+        <span>${escHtml(formatDayHeading(dateKey, now))}</span>
+        <span class="day-group-totals">
+          ${cCount ? `<span class="txt-crave">${cCount} craving${cCount === 1 ? '' : 's'}</span>` : ''}
+          ${cCount && sCount ? ' · ' : ''}
+          ${sCount ? `<span class="txt-smoke">${sCount} smoked</span>` : ''}
+        </span>
+      </div>`;
+    const list = document.createElement('div');
+    list.className = 'event-list';
+    for (const e of items) {
+      list.appendChild(createEventRow(e, false));
+    }
+    sec.appendChild(list);
+    container.appendChild(sec);
+  }
+}
+
+// ==================== Quick Logging ====================
+async function handleQuickLog(type, triggerBtn) {
+  haptic(type === 'smoke' ? 35 : 20);
+  if (triggerBtn) {
+    triggerBtn.classList.remove('is-pulse');
+    void triggerBtn.offsetWidth;
+    triggerBtn.classList.add('is-pulse');
+  }
+  const evt = await addEvent({ type, timestamp: Date.now() });
+  state.events = await getAllEvents();
+  renderActiveView();
+
+  const label = type === 'craving' ? 'Craving' : 'Smoked';
+  showToast(
+    `${label} logged · ${formatTime(evt.timestamp, state.settings.use24h)}`,
+    [
+      { label: 'Details', onClick: () => openEditModal(evt) },
+      {
+        label: 'Undo',
+        undo: true,
+        onClick: async () => {
+          await deleteEvent(evt.id);
+          state.events = await getAllEvents();
+          renderActiveView();
+          showToast('Entry removed', [], 2000);
+        },
+      },
+    ],
+    5000
+  );
+}
+
+// ==================== Add / Edit Modal ====================
+function buildTriggerChips() {
+  const wrap = $('#triggerChips');
+  wrap.innerHTML = '';
+  for (const trig of TRIGGERS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip';
+    b.dataset.trigger = trig;
+    b.textContent = trig;
+    b.addEventListener('click', () => {
+      state.formTrigger = state.formTrigger === trig ? null : trig;
+      syncModalUI();
+    });
+    wrap.appendChild(b);
+  }
+}
+
+function syncModalUI() {
+  $$('.type-opt').forEach((b) => b.classList.toggle('is-active', b.dataset.evtType === state.formType));
+  $$('.int-btn').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.int) === state.formIntensity));
+  $('#intensityLabel').textContent = state.formIntensity ? INTENSITY_LABELS[state.formIntensity] : 'Not set';
+  $$('#triggerChips .chip').forEach((b) => b.classList.toggle('is-active', b.dataset.trigger === state.formTrigger));
+}
+
+function openAddModal(defaultType = 'craving') {
+  state.editingId = null;
+  state.formType = defaultType;
+  state.formIntensity = null;
+  state.formTrigger = null;
+  const now = Date.now();
+  $('#evtId').value = '';
+  $('#eventSheetTitle').textContent = 'Add Past Event';
+  $('#btnSaveEvent').textContent = 'Save Event';
+  $('#btnDeleteEvent').hidden = true;
+  $('#evtDate').value = toDateInputValue(now);
+  $('#evtTime').value = toTimeInputValue(now);
+  $('#evtNote').value = '';
+  syncModalUI();
+  $('#eventSheetBackdrop').hidden = false;
+}
+
+function openEditModal(evt) {
+  state.editingId = evt.id;
+  state.formType = evt.type;
+  state.formIntensity = evt.intensity ?? null;
+  state.formTrigger = evt.trigger ?? null;
+  $('#evtId').value = evt.id;
+  $('#eventSheetTitle').textContent = 'Edit Event';
+  $('#btnSaveEvent').textContent = 'Update Event';
+  $('#btnDeleteEvent').hidden = false;
+  $('#evtDate').value = toDateInputValue(evt.timestamp);
+  $('#evtTime').value = toTimeInputValue(evt.timestamp);
+  $('#evtNote').value = evt.note || '';
+  syncModalUI();
+  $('#eventSheetBackdrop').hidden = false;
+}
+
+function closeEventModal() {
+  $('#eventSheetBackdrop').hidden = true;
+}
+
+async function handleSaveEvent(ev) {
+  ev.preventDefault();
+  const dateVal = $('#evtDate').value;
+  const timeVal = $('#evtTime').value;
+  if (!dateVal || !timeVal) return;
+
+  const ts = combineDateAndTime(dateVal, timeVal);
+  const payload = {
+    type: state.formType,
+    timestamp: ts,
+    intensity: state.formIntensity,
+    trigger: state.formTrigger,
+    note: $('#evtNote').value.trim(),
+  };
+
+  if (state.editingId) {
+    await updateEvent(state.editingId, payload);
+    state.events = await getAllEvents();
+    closeEventModal();
+    renderActiveView();
+    showToast('Event updated', [], 2400);
+  } else {
+    const created = await addEvent(payload);
+    state.events = await getAllEvents();
+    closeEventModal();
+    renderActiveView();
+    showToast(`${created.type === 'craving' ? 'Craving' : 'Smoked'} added to history`, [
+      {
+        label: 'Undo',
+        undo: true,
+        onClick: async () => {
+          await deleteEvent(created.id);
+          state.events = await getAllEvents();
+          renderActiveView();
+        },
+      },
+    ]);
+  }
+}
+
+async function handleDeleteCurrentEvent() {
+  if (!state.editingId) return;
+  const target = state.events.find((e) => e.id === state.editingId);
+  if (!target) return;
+  await deleteEvent(target.id);
+  state.events = await getAllEvents();
+  closeEventModal();
+  renderActiveView();
+  showToast('Event deleted', [
+    {
+      label: 'Undo',
+      undo: true,
+      onClick: async () => {
+        await addEvent(target);
+        state.events = await getAllEvents();
+        renderActiveView();
+      },
+    },
+  ]);
+}
+
+// ==================== Settings & Backup ====================
+function openSettings() {
+  $('#settingGoal').value = state.settings.dailySmokeGoal ?? '';
+  $('#setting24h').checked = Boolean(state.settings.use24h);
+  $('#settingHaptics').checked = Boolean(state.settings.haptics);
+  $('#btnClearSample').hidden = !hasSampleData();
+  $('#settingsSheetBackdrop').hidden = false;
+}
+
+function closeSettings() {
+  $('#settingsSheetBackdrop').hidden = true;
+}
+
+function downloadFile(content, filename, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function handleLoadSample() {
+  if (hasSampleData()) {
+    showToast('Sample data is already loaded', [], 2200);
+    return;
+  }
+  const items = generateSampleEvents(Date.now());
+  await addEventsBulk(items);
+  state.events = await getAllEvents();
+  renderActiveView();
+  showToast(`Loaded ${items.length} sample events for preview`, [], 3000);
+}
+
+async function handleClearSample() {
+  const count = await clearSampleEvents();
+  state.events = await getAllEvents();
+  renderActiveView();
+  showToast(count ? `Removed ${count} sample events` : 'No sample events found', [], 2600);
+}
+
+async function handleClearAll() {
+  if (!state.events.length) {
+    showToast('No data to clear', [], 2000);
+    return;
+  }
+  const ok = window.confirm(`Delete all ${state.events.length} logged events from this device? This cannot be undone.`);
+  if (!ok) return;
+  await clearAllEvents();
+  state.events = [];
+  renderActiveView();
+  closeSettings();
+  showToast('All local data cleared', [], 2500);
+}
+
+async function handleImportJSON(file) {
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.events) ? parsed.events : null;
+    if (!list) throw new Error('Invalid format');
+    const valid = list.filter((e) => e && (e.type === 'craving' || e.type === 'smoke') && Number.isFinite(Number(e.timestamp)));
+    if (!valid.length) throw new Error('No valid events found');
+    await addEventsBulk(valid);
+    state.events = await getAllEvents();
+    renderActiveView();
+    showToast(`Imported ${valid.length} events`, [], 3000);
+  } catch (err) {
+    showToast(`Import failed: ${err.message}`, [], 3500);
+  }
+}
+
+async function triggerInstallPrompt() {
+  if (!state.deferredInstallPrompt) return;
+  state.deferredInstallPrompt.prompt();
+  await state.deferredInstallPrompt.userChoice;
+  state.deferredInstallPrompt = null;
+  $('#btnInstallTop').hidden = true;
+  $('#installCard').hidden = true;
+}
+
+// ==================== Init ====================
+function bindEvents() {
+  // Bottom nav
+  $$('.nav-item').forEach((n) => n.addEventListener('click', () => switchTab(n.dataset.tab)));
+  $('#btnViewAllHistory').addEventListener('click', () => switchTab('history'));
+
+  // Quick buttons
+  $('#btnQuickCraving').addEventListener('click', (e) => handleQuickLog('craving', e.currentTarget));
+  $('#btnQuickSmoke').addEventListener('click', (e) => handleQuickLog('smoke', e.currentTarget));
+
+  // Add history buttons
+  $('#btnAddHistoryHome').addEventListener('click', () => openAddModal('craving'));
+  $('#btnAddHistoryTab').addEventListener('click', () => openAddModal('craving'));
+
+  // Sample banner
+  $('#btnClearSampleBanner').addEventListener('click', handleClearSample);
+  $('#btnLoadSampleInsights').addEventListener('click', handleLoadSample);
+
+  // Insights controls
+  $$('#insightRangeGroup .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.insightRange = Number(b.dataset.range);
+      renderInsightsView();
+    });
+  });
+  $$('#insightSeriesGroup .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.insightSeries = b.dataset.series;
+      renderInsightsView();
+    });
+  });
+  $$('#distViewToggle button').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.distView = b.dataset.distView;
+      renderInsightsView();
+    });
+  });
+  $$('#hourlyMetricToggle button').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.hourlyMetric = b.dataset.metric;
+      renderInsightsView();
+    });
+  });
+
+  // History controls
+  $$('#historyFilterGroup .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.historyFilter = b.dataset.filter;
+      renderHistoryView();
+    });
+  });
+  $('#historySearch').addEventListener('input', (e) => {
+    state.historySearch = e.target.value;
+    renderHistoryView();
+  });
+
+  // Event modal
+  $('#btnCloseEventSheet').addEventListener('click', closeEventModal);
+  $('#eventSheetBackdrop').addEventListener('click', (e) => {
+    if (e.target.id === 'eventSheetBackdrop') closeEventModal();
+  });
+  $$('.type-opt').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.formType = b.dataset.evtType;
+      syncModalUI();
+    });
+  });
+  $$('#quickTimeChips .chip').forEach((b) => {
+    b.addEventListener('click', () => {
+      const off = b.dataset.offset;
+      let ts = Date.now();
+      if (off === 'yesterday') ts -= 24 * 60 * 60 * 1000;
+      else ts -= Number(off) * 60 * 1000;
+      $('#evtDate').value = toDateInputValue(ts);
+      $('#evtTime').value = toTimeInputValue(ts);
+    });
+  });
+  $$('.int-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      const val = Number(b.dataset.int);
+      state.formIntensity = state.formIntensity === val ? null : val;
+      syncModalUI();
+    });
+  });
+  $('#eventForm').addEventListener('submit', handleSaveEvent);
+  $('#btnDeleteEvent').addEventListener('click', handleDeleteCurrentEvent);
+
+  // Settings modal
+  $('#btnOpenSettings').addEventListener('click', openSettings);
+  $('#btnCloseSettingsSheet').addEventListener('click', closeSettings);
+  $('#settingsSheetBackdrop').addEventListener('click', (e) => {
+    if (e.target.id === 'settingsSheetBackdrop') closeSettings();
+  });
+  $$('#themeToggle button').forEach((b) => {
+    b.addEventListener('click', async () => {
+      state.settings = await saveSettings({ theme: b.dataset.themeVal });
+      applyTheme();
+    });
+  });
+  $('#settingGoal').addEventListener('change', async (e) => {
+    const raw = e.target.value.trim();
+    const n = raw === '' ? null : Math.max(0, Math.min(100, Math.round(Number(raw))));
+    state.settings = await saveSettings({ dailySmokeGoal: n > 0 ? n : null });
+    renderTrackView();
+  });
+  $('#setting24h').addEventListener('change', async (e) => {
+    state.settings = await saveSettings({ use24h: e.target.checked });
+    renderActiveView();
+  });
+  $('#settingHaptics').addEventListener('change', async (e) => {
+    state.settings = await saveSettings({ haptics: e.target.checked });
+  });
+
+  // Backup & data actions
+  $('#btnExportJSON').addEventListener('click', () => {
+    const date = toDateInputValue(Date.now());
+    downloadFile(buildExportJSON(state.events, state.settings), `clearlog-backup-${date}.json`, 'application/json');
+    showToast('Exported JSON backup', [], 2200);
+  });
+  $('#btnExportCSV').addEventListener('click', () => {
+    const date = toDateInputValue(Date.now());
+    downloadFile(buildExportCSV(state.events), `clearlog-logs-${date}.csv`, 'text/csv');
+    showToast('Exported CSV spreadsheet', [], 2200);
+  });
+  $('#btnImportJSON').addEventListener('click', () => $('#importFileInput').click());
+  $('#importFileInput').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) handleImportJSON(file);
+    e.target.value = '';
+  });
+  $('#btnLoadSampleSettings').addEventListener('click', async () => {
+    await handleLoadSample();
+    closeSettings();
+  });
+  $('#btnClearSample').addEventListener('click', async () => {
+    await handleClearSample();
+    closeSettings();
+  });
+  $('#btnClearAll').addEventListener('click', handleClearAll);
+
+  // Install prompt buttons
+  $('#btnInstallTop').addEventListener('click', triggerInstallPrompt);
+  $('#btnInstallSettings').addEventListener('click', triggerInstallPrompt);
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    $('#btnInstallTop').hidden = false;
+    $('#installCard').hidden = false;
+  });
+  window.addEventListener('appinstalled', () => {
+    state.deferredInstallPrompt = null;
+    $('#btnInstallTop').hidden = true;
+    $('#installCard').hidden = true;
+    showToast('ClearLog installed to home screen', [], 2800);
+  });
+
+  // Escape closes modals
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!$('#eventSheetBackdrop').hidden) closeEventModal();
+      if (!$('#settingsSheetBackdrop').hidden) closeSettings();
+    }
+  });
+
+  // Follow system theme changes if set to 'system'
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+      if (state.settings.theme === 'system') applyTheme();
+    });
+  }
+}
+
+async function handleShortcutParam() {
+  const params = new URLSearchParams(window.location.search);
+  const quick = params.get('quick');
+  if (quick === 'craving' || quick === 'smoke') {
+    window.history.replaceState({}, '', window.location.pathname);
+    await handleQuickLog(quick, quick === 'craving' ? $('#btnQuickCraving') : $('#btnQuickSmoke'));
+  }
+}
+
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {
+      // ignore registration issues in restricted preview environments
+    });
+  }
+}
+
+async function bootstrap() {
+  buildTriggerChips();
+  bindEvents();
+
+  state.settings = await getSettings();
+  applyTheme();
+  state.events = await getAllEvents();
+  renderActiveView();
+
+  // Handle Android home-screen shortcut launch (?quick=craving | ?quick=smoke)
+  await handleShortcutParam();
+
+  // Update live "time since" counters every 30s
+  setInterval(() => {
+    if (state.activeTab === 'track') renderTrackView();
+  }, 30000);
+
+  registerServiceWorker();
+}
+
+bootstrap();
