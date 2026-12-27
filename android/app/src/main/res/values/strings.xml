@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ClearLog</string>
+    <string name="privacy_title">ClearLog Privacy</string>
+    <string name="shortcut_craving_short">Craving</string>
+    <string name="shortcut_craving_long">Log Craving Now</string>
+    <string name="shortcut_smoke_short">Smoked</string>
+    <string name="shortcut_smoke_long">Log Smoked Now</string>
+</resources>

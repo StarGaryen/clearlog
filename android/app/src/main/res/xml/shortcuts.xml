@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_craving"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_craving_short"
+        android:shortcutLongLabel="@string/shortcut_craving_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="app.clearlog.tracker"
+            android:targetClass="app.clearlog.tracker.MainActivity">
+            <extra android:name="quick" android:value="craving" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_smoke"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_smoke_short"
+        android:shortcutLongLabel="@string/shortcut_smoke_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="app.clearlog.tracker"
+            android:targetClass="app.clearlog.tracker.MainActivity">
+            <extra android:name="quick" android:value="smoke" />
+        </intent>
+    </shortcut>
+</shortcuts>

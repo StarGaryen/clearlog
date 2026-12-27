@@ -124,8 +124,139 @@ function applyTheme() {
   document.documentElement.setAttribute('data-theme', resolved);
   const meta = $('#metaThemeColor');
   if (meta) meta.setAttribute('content', resolved === 'light' ? '#f5f3ee' : '#0f1419');
+  if (hasNativeHC() && typeof window.ClearLogHC.setTheme === 'function') {
+    try {
+      window.ClearLogHC.setTheme(resolved);
+    } catch {
+      // ignore
+    }
+  }
   $$('#themeToggle button').forEach((b) => b.classList.toggle('is-active', b.dataset.themeVal === pref));
 }
+
+// ==================== Native Android Health Connect Bridge ====================
+function hasNativeHC() {
+  return typeof window !== 'undefined' && typeof window.ClearLogHC !== 'undefined';
+}
+
+function getHcStatus() {
+  if (!hasNativeHC()) return { available: false, status: 'unavailable', hasPermission: false };
+  try {
+    return {
+      available: Boolean(window.ClearLogHC.isAvailable()),
+      status: String(window.ClearLogHC.getSdkStatusName() || 'unknown'),
+      hasPermission: Boolean(window.ClearLogHC.hasPermission()),
+    };
+  } catch {
+    return { available: false, status: 'error', hasPermission: false };
+  }
+}
+
+function updateHcUI() {
+  const native = hasNativeHC();
+  const hc = getHcStatus();
+  $('#hcSettingRow').hidden = !native;
+  $('#btnSyncHcInline').hidden = !native;
+  $('#btnSyncHcEmpty').hidden = !native;
+
+  if (!native) return;
+
+  if (!hc.available) {
+    $('#hcSettingStatus').textContent = 'Health Connect not installed/enabled on this phone';
+    $('#btnSyncHcSettings').textContent = 'Setup';
+    $('#btnSyncHcInline').textContent = 'Setup';
+    $('#btnSyncHcEmpty').textContent = 'Open Health Connect Setup';
+    $('#hrEmptyCopy').textContent = 'Install or enable Android Health Connect so ClearLog can automatically read heart rate from Garmin Connect.';
+  } else if (!hc.hasPermission) {
+    $('#hcSettingStatus').textContent = 'Grant permission to read Garmin heart rate';
+    $('#btnSyncHcSettings').textContent = 'Connect';
+    $('#btnSyncHcInline').textContent = 'Connect';
+    $('#btnSyncHcEmpty').textContent = 'Connect Health Connect (Garmin)';
+    $('#hrEmptyCopy').textContent = 'Allow read access to Health Connect so ClearLog automatically pulls heart rate & resting HR synced from Garmin Connect — zero exports needed.';
+  } else {
+    $('#hcSettingStatus').textContent = 'Connected · auto-syncs Garmin heart rate on open';
+    $('#btnSyncHcSettings').textContent = 'Sync';
+    $('#btnSyncHcInline').textContent = 'Sync';
+    $('#btnSyncHcEmpty').textContent = 'Sync Heart Rate from Health Connect';
+    $('#hrEmptyCopy').textContent = 'Connected to Health Connect! Tap Sync to pull your latest heart rate readings from Garmin Connect.';
+  }
+}
+
+function triggerHealthConnectSync(days = 30) {
+  if (!hasNativeHC()) return;
+  const hc = getHcStatus();
+  if (!hc.available) {
+    try {
+      window.ClearLogHC.openHealthConnectSettings();
+    } catch {
+      showToast('Open Android Settings → Health Connect to enable it', [], 3500);
+    }
+    return;
+  }
+  if (!hc.hasPermission) {
+    try {
+      window.ClearLogHC.requestPermission();
+    } catch {
+      showToast('Could not open Health Connect permission dialog', [], 3500);
+    }
+    return;
+  }
+  showToast('Syncing heart rate from Health Connect…', [], 2600);
+  try {
+    window.ClearLogHC.syncHeartRate(days);
+  } catch (err) {
+    showToast(`Sync failed: ${err.message || err}`, [], 3500);
+  }
+}
+
+// Callbacks invoked by native MainActivity.kt
+window.__clearlogOnHcPermissionResult = (granted) => {
+  updateHcUI();
+  if (granted) {
+    showToast('Health Connect connected! Syncing…', [], 2500);
+    triggerHealthConnectSync(30);
+  } else {
+    showToast('Health Connect permission not granted', [], 3000);
+  }
+};
+
+window.__clearlogOnHcSyncResult = async (payloadJson) => {
+  try {
+    const data = typeof payloadJson === 'string' ? JSON.parse(payloadJson) : payloadJson;
+    if (data && data.error) {
+      showToast(`Health Connect error: ${data.error}`, [], 4000);
+      return;
+    }
+    const samples = Array.isArray(data?.samples) ? data.samples : [];
+    const daily = Array.isArray(data?.daily) ? data.daily : [];
+    if (!samples.length && !daily.length) {
+      showToast('No heart rate data in Health Connect yet — check Garmin Connect sync', [], 4000);
+      updateHcUI();
+      return;
+    }
+    await saveHrDataBulk({ samples, daily });
+    [state.hrSamples, state.hrDaily] = await Promise.all([getAllHrSamples(), getAllHrDaily()]);
+    const dates = getHrAvailableDates(state.hrSamples);
+    if (dates.length) state.hrOverlayDate = dates[dates.length - 1];
+    updateHcUI();
+    renderActiveView();
+    if (!data.silent) {
+      const msg = samples.length
+        ? `Synced ${samples.length.toLocaleString()} HR readings (${daily.length}d)`
+        : `Synced ${daily.length} daily HR summaries`;
+      showToast(msg, [], 3400);
+    }
+  } catch (err) {
+    showToast(`Sync parse error: ${err.message}`, [], 3500);
+  }
+};
+
+window.__clearlogQuickAction = async (type) => {
+  if (type === 'craving' || type === 'smoke') {
+    switchTab('track');
+    await handleQuickLog(type, type === 'craving' ? $('#btnQuickCraving') : $('#btnQuickSmoke'));
+  }
+};
 
 function showToast(msg, actions = [], durationMs = 4500) {
   const el = $('#toast');
@@ -389,12 +520,15 @@ function renderInsightsView() {
 }
 
 function renderHrInsights(days, now) {
+  updateHcUI();
   const hasAny = hasHrData();
   $('#hrEmptyState').hidden = hasAny;
   $('#hrContent').hidden = !hasAny;
 
   if (!hasAny) {
-    $('#hrSubtitle').textContent = 'Import CSV or JSON exported from Garmin Connect';
+    $('#hrSubtitle').textContent = hasNativeHC()
+      ? 'Auto-sync Garmin heart rate via Health Connect'
+      : 'Import CSV or JSON exported from Garmin Connect';
     return;
   }
 
@@ -1135,6 +1269,12 @@ function bindEvents() {
   $('#btnImportGarminHR').addEventListener('click', triggerHrImport);
   $('#btnImportHrInline').addEventListener('click', triggerHrImport);
   $('#btnImportHrEmpty').addEventListener('click', triggerHrImport);
+  $('#btnSyncHcInline').addEventListener('click', () => triggerHealthConnectSync(30));
+  $('#btnSyncHcEmpty').addEventListener('click', () => triggerHealthConnectSync(30));
+  $('#btnSyncHcSettings').addEventListener('click', () => {
+    closeSettings();
+    triggerHealthConnectSync(30);
+  });
   $('#importHrFileInput').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
     if (file) handleImportGarminHR(file);
@@ -1230,7 +1370,17 @@ async function bootstrap() {
     getAllHrSamples(),
     getAllHrDaily(),
   ]);
+  updateHcUI();
   renderActiveView();
+
+  // Auto-sync Garmin heart rate silently when running inside Android APK with Health Connect permission
+  if (hasNativeHC() && getHcStatus().available && getHcStatus().hasPermission) {
+    try {
+      window.ClearLogHC.syncHeartRateSilent(30);
+    } catch {
+      // ignore
+    }
+  }
 
   // Handle Android home-screen shortcut launch (?quick=craving | ?quick=smoke)
   await handleShortcutParam();

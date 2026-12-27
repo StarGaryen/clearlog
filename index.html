@@ -253,13 +253,17 @@
           <div class="card-head">
             <div>
               <h2 class="card-title">Garmin heart rate</h2>
-              <p class="card-sub" id="hrSubtitle">Import CSV or JSON exported from Garmin Connect</p>
+              <p class="card-sub" id="hrSubtitle">Sync via Android Health Connect or import CSV/JSON</p>
             </div>
-            <button type="button" class="text-btn" id="btnImportHrInline">Import</button>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button type="button" class="text-btn" id="btnSyncHcInline" hidden>Sync</button>
+              <button type="button" class="text-btn" id="btnImportHrInline">Import</button>
+            </div>
           </div>
 
           <div id="hrEmptyState" class="hr-empty">
-            <p class="card-sub" style="margin:0 0 10px;">Overlay resting heart rate against daily smoking, inspect HR before vs. after cravings, and view a 24h curve — all offline on your device.</p>
+            <p class="card-sub" id="hrEmptyCopy" style="margin:0 0 10px;">Overlay resting heart rate against daily smoking, inspect HR before vs. after cravings, and view a 24h curve — all offline on your device.</p>
+            <button type="button" class="btn-primary btn-full" id="btnSyncHcEmpty" hidden style="margin-bottom:8px;">Connect Health Connect (Garmin)</button>
             <button type="button" class="btn-secondary btn-full" id="btnImportHrEmpty">Import Garmin HR (CSV / JSON)</button>
           </div>
 
@@ -653,6 +657,14 @@
 
         <div class="divider"></div>
         <h3 class="section-mini-title">Backup & Data</h3>
+        <div class="setting-row" id="hcSettingRow" hidden>
+          <div>
+            <div class="setting-title">Health Connect (Garmin)</div>
+            <div class="setting-desc" id="hcSettingStatus">Auto-read heart rate synced by Garmin Connect</div>
+          </div>
+          <button class="btn-primary-sm" id="btnSyncHcSettings" type="button">Sync</button>
+        </div>
+
         <div class="data-btn-grid">
           <button class="btn-secondary" id="btnExportJSON" type="button">Export JSON</button>
           <button class="btn-secondary" id="btnExportCSV" type="button">Export CSV</button>
