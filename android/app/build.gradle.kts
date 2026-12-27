@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "app.clearlog.tracker"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "app.clearlog.tracker"
