@@ -386,3 +386,258 @@ export function computeGapAndSummaryStats(events, now = Date.now()) {
     totalSmokes: events.filter((e) => e.type === 'smoke').length,
   };
 }
+
+// ==================== Quit Impact & Health Milestones ====================
+
+const HOUR_MS = 60 * 60 * 1000;
+
+export const HEALTH_MILESTONES = [
+  {
+    id: 'm20m',
+    durationMs: 20 * 60 * 1000,
+    horizon: 'hourly',
+    label: '20 min',
+    title: 'Pulse begins to settle',
+    detail: 'Heart rate and blood pressure start dropping back toward resting levels.',
+  },
+  {
+    id: 'm2h',
+    durationMs: 2 * HOUR_MS,
+    horizon: 'hourly',
+    label: '2 hours',
+    title: 'Peripheral warmth returns',
+    detail: 'Circulation to hands and feet starts improving as nicotine leaves the bloodstream.',
+  },
+  {
+    id: 'm8h',
+    durationMs: 8 * HOUR_MS,
+    horizon: 'hourly',
+    label: '8 hours',
+    title: 'Oxygen starts rising',
+    detail: 'Blood oxygen begins recovering as carbon monoxide levels fall sharply.',
+  },
+  {
+    id: 'm12h',
+    durationMs: 12 * HOUR_MS,
+    horizon: 'hourly',
+    label: '12 hours',
+    title: 'CO drops toward normal',
+    detail: 'Carbon monoxide in your blood falls back to normal levels, easing strain on the heart.',
+  },
+  {
+    id: 'm24h',
+    durationMs: 24 * HOUR_MS,
+    horizon: 'daily',
+    label: '1 day',
+    title: 'First full day smoke-free',
+    detail: 'Heart attack risk begins to decline and nicotine levels are largely cleared.',
+  },
+  {
+    id: 'm48h',
+    durationMs: 48 * HOUR_MS,
+    horizon: 'daily',
+    label: '2 days',
+    title: 'Taste & smell awaken',
+    detail: 'Damaged nerve endings begin regrowing; food and scents can feel sharper.',
+  },
+  {
+    id: 'm72h',
+    durationMs: 72 * HOUR_MS,
+    horizon: 'daily',
+    label: '3 days',
+    title: 'Easier breathing',
+    detail: 'Bronchial tubes start relaxing, making lung capacity feel lighter and clearer.',
+  },
+  {
+    id: 'm7d',
+    durationMs: 7 * DAY_MS,
+    horizon: 'weekly',
+    label: '1 week',
+    title: 'One full week clear',
+    detail: 'Physical withdrawal eases for many people and lung cilia begin clearing debris.',
+  },
+  {
+    id: 'm14d',
+    durationMs: 14 * DAY_MS,
+    horizon: 'weekly',
+    label: '2 weeks',
+    title: 'Stronger circulation',
+    detail: 'Blood flow and stamina during walks or workouts start improving noticeably.',
+  },
+  {
+    id: 'm30d',
+    durationMs: 30 * DAY_MS,
+    horizon: 'monthly',
+    label: '1 month',
+    title: 'One month milestone',
+    detail: 'Coughing and shortness of breath decrease as lungs continue clearing mucus.',
+  },
+  {
+    id: 'm90d',
+    durationMs: 90 * DAY_MS,
+    horizon: 'monthly',
+    label: '3 months',
+    title: 'Lung function improves',
+    detail: 'Circulation and lung efficiency can improve substantially for everyday activity.',
+  },
+  {
+    id: 'm365d',
+    durationMs: 365 * DAY_MS,
+    horizon: 'monthly',
+    label: '1 year',
+    title: 'Heart risk cut sharply',
+    detail: 'Excess risk of coronary heart disease drops to roughly half that of someone who smokes.',
+  },
+];
+
+export function formatMoney(amount, currency = '₹') {
+  const n = Number(amount) || 0;
+  const abs = Math.abs(n);
+  if (abs === 0) return `${currency}0`;
+  if (abs < 10) return `${currency}${n.toFixed(2).replace(/\.00$/, '')}`;
+  if (abs < 100) return `${currency}${n.toFixed(1).replace(/\.0$/, '')}`;
+  return `${currency}${Math.round(n).toLocaleString()}`;
+}
+
+export function formatCount(val) {
+  const n = Number(val) || 0;
+  if (n === 0) return '0';
+  if (n < 0.1) return n.toFixed(2).replace(/0$/, '');
+  if (n < 10) return n.toFixed(1).replace(/\.0$/, '');
+  return Math.round(n).toLocaleString();
+}
+
+export function formatMinutesAsTime(mins) {
+  const m = Number(mins) || 0;
+  if (m <= 0) return '0m';
+  if (m < 1) return `${Math.round(m * 60)}s`;
+  if (m < 60) return `${m < 10 ? m.toFixed(1).replace(/\.0$/, '') : Math.round(m)}m`;
+  const totalMin = Math.round(m);
+  const hrs = Math.floor(totalMin / 60);
+  const remM = totalMin % 60;
+  if (hrs < 48) return remM > 0 ? `${hrs}h ${remM}m` : `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  const remH = hrs % 24;
+  return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
+}
+
+export function computeQuitImpact(events, settings = {}, now = Date.now()) {
+  const pricePerPack = Math.max(0, Number(settings.pricePerPack ?? 200));
+  const cigsPerPack = Math.max(1, Number(settings.cigsPerPack ?? 20));
+  const minsPerCig = Math.max(1, Number(settings.minsPerCig ?? 6));
+  const currency = settings.currency || '₹';
+  const costPerCig = pricePerPack / cigsPerPack;
+
+  // Estimate baseline smokes/day from logged history when user hasn't set a custom value
+  const smokes = events
+    .filter((e) => e.type === 'smoke' && e.timestamp <= now + 60000)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  let autoBaseline = null;
+  let loggedDaySpan = 0;
+  if (smokes.length > 0) {
+    const earliestDay = startOfLocalDay(smokes[0].timestamp);
+    const todayStart = startOfLocalDay(now);
+    loggedDaySpan = Math.max(1, Math.floor((todayStart - earliestDay) / DAY_MS) + 1);
+    autoBaseline = smokes.length / loggedDaySpan;
+  }
+
+  let baselinePerDay = 10;
+  let baselineSource = 'default'; // 'custom' | 'logs' | 'default'
+  if (settings.baselinePerDay && Number(settings.baselinePerDay) > 0) {
+    baselinePerDay = Number(settings.baselinePerDay);
+    baselineSource = 'custom';
+  } else if (autoBaseline !== null && smokes.length >= 2) {
+    baselinePerDay = Math.max(0.5, Math.round(autoBaseline * 10) / 10);
+    baselineSource = 'logs';
+  }
+
+  // Recent 7-day average for reduction comparison
+  const recentWindowDays = Math.min(7, Math.max(1, loggedDaySpan));
+  const recentStart = startOfLocalDay(now) - (recentWindowDays - 1) * DAY_MS;
+  const recentSmokeCount = smokes.filter((e) => e.timestamp >= recentStart).length;
+  const recentPerDay = smokes.length > 0 ? recentSmokeCount / recentWindowDays : null;
+
+  const makePeriod = (daysFactor) => {
+    const cigs = baselinePerDay * daysFactor;
+    return {
+      cigs,
+      packs: cigs / cigsPerPack,
+      money: cigs * costPerCig,
+      minutes: cigs * minsPerCig,
+    };
+  };
+
+  const periods = {
+    hourly: makePeriod(1 / 24),
+    daily: makePeriod(1),
+    weekly: makePeriod(7),
+    monthly: makePeriod(30),
+    yearly: makePeriod(365),
+  };
+
+  // Current smoke-free streak & live savings during streak
+  const lastSmoke = smokes.length > 0 ? smokes[smokes.length - 1] : null;
+  const sinceLastSmokeMs = lastSmoke ? Math.max(0, now - lastSmoke.timestamp) : null;
+  const streakDays = sinceLastSmokeMs !== null ? sinceLastSmokeMs / DAY_MS : 0;
+
+  const streakSavings = {
+    cigs: baselinePerDay * streakDays,
+    money: baselinePerDay * streakDays * costPerCig,
+    minutes: baselinePerDay * streakDays * minsPerCig,
+  };
+
+  // Actual reduction vs baseline (if user is cutting back)
+  let reduction = null;
+  if (recentPerDay !== null && loggedDaySpan >= 2 && recentPerDay < baselinePerDay - 0.1) {
+    const diffPerDay = baselinePerDay - recentPerDay;
+    const pct = Math.round((diffPerDay / baselinePerDay) * 100);
+    reduction = {
+      baselinePerDay,
+      recentPerDay,
+      recentWindowDays,
+      diffPerDay,
+      pct,
+      monthlyMoney: diffPerDay * 30 * costPerCig,
+      monthlyCigs: diffPerDay * 30,
+      monthlyMinutes: diffPerDay * 30 * minsPerCig,
+    };
+  }
+
+  // Health recovery milestones based on current smoke-free streak
+  const elapsed = sinceLastSmokeMs ?? 0;
+  const milestones = HEALTH_MILESTONES.map((m) => {
+    const progress = sinceLastSmokeMs === null ? 0 : Math.min(1, elapsed / m.durationMs);
+    return {
+      ...m,
+      done: sinceLastSmokeMs !== null && elapsed >= m.durationMs,
+      progressPct: Math.round(progress * 100),
+      remainingMs: sinceLastSmokeMs !== null ? Math.max(0, m.durationMs - elapsed) : m.durationMs,
+    };
+  });
+
+  const nextMilestone = sinceLastSmokeMs !== null ? milestones.find((m) => !m.done) || null : milestones[0];
+  const completedCount = milestones.filter((m) => m.done).length;
+
+  return {
+    currency,
+    costPerCig,
+    pricePerPack,
+    cigsPerPack,
+    minsPerCig,
+    baselinePerDay,
+    baselineSource,
+    autoBaseline,
+    loggedDaySpan,
+    recentPerDay,
+    periods,
+    sinceLastSmokeMs,
+    streakSavings,
+    reduction,
+    milestones,
+    nextMilestone,
+    completedCount,
+    totalMilestones: milestones.length,
+    totalCravings: events.filter((e) => e.type === 'craving').length,
+  };
+}

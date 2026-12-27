@@ -12,6 +12,12 @@ export const DEFAULT_SETTINGS = {
   theme: 'dark', // 'dark' | 'light' | 'system'
   use24h: false,
   haptics: true,
+  // Quit impact calculator settings
+  baselinePerDay: null, // null = auto from logs (fallback 10)
+  pricePerPack: 200,
+  cigsPerPack: 20,
+  currency: '₹',
+  minsPerCig: 6,
 };
 
 let dbPromise = null;

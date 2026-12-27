@@ -77,6 +77,15 @@
               <div class="goal-fill" id="goalFill" style="width: 0%"></div>
             </div>
           </div>
+          <button type="button" class="milestone-teaser" id="btnNextMilestoneTeaser" hidden>
+            <div class="milestone-teaser-top">
+              <span id="teaserLabel">Next milestone</span>
+              <span id="teaserPct">0%</span>
+            </div>
+            <div class="goal-track">
+              <div class="goal-fill" id="teaserFill" style="width: 0%"></div>
+            </div>
+          </button>
         </div>
 
         <div class="stat-grid-2">
@@ -246,6 +255,161 @@
         </div>
       </section>
 
+      <!-- ==================== IMPACT VIEW ==================== -->
+      <section class="view" id="view-impact" aria-label="Impact of quitting">
+        <!-- Current Smoke-Free Streak Savings -->
+        <div class="card hero-card">
+          <div class="hero-top">
+            <div>
+              <span class="eyebrow">Current smoke-free streak</span>
+              <div class="hero-timer" id="impactStreakTime">—</div>
+            </div>
+            <div class="hero-side">
+              <span class="eyebrow">Milestones</span>
+              <div class="hero-subval" id="impactMilestoneCount" style="color: var(--teal)">0 / 12</div>
+            </div>
+          </div>
+          <div class="streak-savings-row" id="impactStreakRow">
+            <div class="streak-stat">
+              <span class="streak-stat-val" id="streakMoney">—</span>
+              <span class="streak-stat-lbl">Saved so far</span>
+            </div>
+            <div class="streak-stat">
+              <span class="streak-stat-val" id="streakCigs">—</span>
+              <span class="streak-stat-lbl">Cigs avoided</span>
+            </div>
+            <div class="streak-stat">
+              <span class="streak-stat-val" id="streakTimeSaved">—</span>
+              <span class="streak-stat-lbl">Time reclaimed</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Actual Reduction Callout (only visible when cutting back) -->
+        <div class="card reduction-card" id="impactReductionCard" hidden>
+          <div class="reduction-head">
+            <span class="info-chip is-good" id="reductionBadge">↓ 0% vs baseline</span>
+            <span class="card-sub" id="reductionRate"></span>
+          </div>
+          <p class="reduction-copy" id="reductionCopy"></p>
+        </div>
+
+        <!-- Hourly / Daily / Weekly / Monthly / Yearly Impact -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Impact of quitting</h2>
+              <p class="card-sub" id="impactBaselineNote">Based on 10 cigs/day</p>
+            </div>
+          </div>
+
+          <div class="pill-group pill-group-sm" id="impactPeriodGroup" role="tablist" aria-label="Impact timeframe">
+            <button class="pill" data-period="hourly">Hour</button>
+            <button class="pill" data-period="daily">Day</button>
+            <button class="pill" data-period="weekly">Week</button>
+            <button class="pill is-active" data-period="monthly">Month</button>
+            <button class="pill" data-period="yearly">Year</button>
+          </div>
+
+          <div class="impact-metrics-grid">
+            <div class="impact-metric-tile is-money">
+              <span class="impact-metric-lbl">Money saved</span>
+              <strong class="impact-metric-val" id="impactMoneyVal">—</strong>
+            </div>
+            <div class="impact-metric-tile is-cigs">
+              <span class="impact-metric-lbl">Cigs avoided</span>
+              <strong class="impact-metric-val" id="impactCigsVal">—</strong>
+            </div>
+            <div class="impact-metric-tile is-time">
+              <span class="impact-metric-lbl">Time reclaimed</span>
+              <strong class="impact-metric-val" id="impactTimeVal">—</strong>
+            </div>
+          </div>
+
+          <div class="impact-table-wrap">
+            <table class="impact-table" aria-label="Quit impact across timeframes">
+              <thead>
+                <tr>
+                  <th>Horizon</th>
+                  <th>Cigs</th>
+                  <th>Money</th>
+                  <th>Time</th>
+                </tr>
+              </thead>
+              <tbody id="impactTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Health Recovery Timeline -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Body recovery milestones</h2>
+              <p class="card-sub">Based on time since your last logged smoke</p>
+            </div>
+          </div>
+          <div class="pill-group pill-group-sm" id="milestoneFilterGroup" role="tablist" aria-label="Milestone horizon">
+            <button class="pill is-active" data-horizon="all">All</button>
+            <button class="pill" data-horizon="hourly">Hours</button>
+            <button class="pill" data-horizon="daily">Days</button>
+            <button class="pill" data-horizon="weekly">Weeks</button>
+            <button class="pill" data-horizon="monthly">Months+</button>
+          </div>
+          <div class="milestone-list" id="milestoneList"></div>
+        </div>
+
+        <!-- Customize Assumptions -->
+        <details class="card assumptions-card" id="assumptionsDetails">
+          <summary class="assumptions-summary">
+            <span>Customize calculation assumptions</span>
+            <span class="assumptions-chev" aria-hidden="true">▾</span>
+          </summary>
+          <div class="assumptions-body">
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Baseline smokes / day</div>
+                <div class="setting-desc">Leave blank to auto-estimate from your logs</div>
+              </div>
+              <input type="number" id="impBaseline" class="input input-num" min="0.5" max="100" step="0.5" placeholder="Auto" aria-label="Baseline cigarettes per day" />
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Currency</div>
+                <div class="setting-desc">Symbol for money saved</div>
+              </div>
+              <div class="seg-mini" id="impCurrencyToggle">
+                <button type="button" data-cur="₹">₹</button>
+                <button type="button" data-cur="$">$</button>
+                <button type="button" data-cur="€">€</button>
+                <button type="button" data-cur="£">£</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Price per pack</div>
+                <div class="setting-desc">Cost of one pack</div>
+              </div>
+              <input type="number" id="impPricePack" class="input input-num" min="0" max="10000" step="1" aria-label="Price per pack" />
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Cigarettes per pack</div>
+                <div class="setting-desc">Typically 10 or 20</div>
+              </div>
+              <input type="number" id="impCigsPack" class="input input-num" min="1" max="50" step="1" aria-label="Cigarettes per pack" />
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Minutes per smoke</div>
+                <div class="setting-desc">Time spent stepping out + smoking</div>
+              </div>
+              <input type="number" id="impMinsCig" class="input input-num" min="1" max="30" step="1" aria-label="Minutes per cigarette" />
+            </div>
+          </div>
+        </details>
+      </section>
+
       <!-- ==================== HISTORY VIEW ==================== -->
       <section class="view" id="view-history" aria-label="History">
         <div class="history-toolbar">
@@ -272,19 +436,25 @@
     <!-- Bottom Navigation -->
     <nav class="bottom-nav" aria-label="Primary navigation">
       <button class="nav-item is-active" data-tab="track" type="button">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>
         </svg>
         <span>Track</span>
       </button>
       <button class="nav-item" data-tab="insights" type="button">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>
         </svg>
         <span>Insights</span>
       </button>
+      <button class="nav-item" data-tab="impact" type="button">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>
+        </svg>
+        <span>Impact</span>
+      </button>
       <button class="nav-item" data-tab="history" type="button">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>
         </svg>
         <span>History</span>

@@ -31,6 +31,10 @@ import {
   computeWeekdayDistribution,
   computeTriggerStats,
   computeGapAndSummaryStats,
+  computeQuitImpact,
+  formatMoney,
+  formatCount,
+  formatMinutesAsTime,
 } from './analytics.js';
 import {
   renderMiniTodayStrip,
@@ -59,6 +63,9 @@ const state = {
   insightSeries: 'both',
   distView: 'hourly', // 'hourly' | 'blocks'
   hourlyMetric: 'total', // 'total' | 'avg'
+  // Impact filters
+  impactPeriod: 'monthly', // 'hourly' | 'daily' | 'weekly' | 'monthly' | 'yearly'
+  milestoneHorizon: 'all', // 'all' | 'hourly' | 'daily' | 'weekly' | 'monthly'
   // History filters
   historyFilter: 'all',
   historySearch: '',
@@ -159,6 +166,7 @@ function renderActiveView() {
   updateHeaderAndBanner();
   if (state.activeTab === 'track') renderTrackView();
   else if (state.activeTab === 'insights') renderInsightsView();
+  else if (state.activeTab === 'impact') renderImpactView();
   else if (state.activeTab === 'history') renderHistoryView();
 }
 
@@ -218,6 +226,23 @@ function renderTrackView() {
     fill.classList.toggle('is-over', stats.smokesToday > goal);
   } else {
     goalWrap.hidden = true;
+  }
+
+  // Next health milestone teaser
+  const impact = computeQuitImpact(state.events, state.settings, now);
+  const teaserBtn = $('#btnNextMilestoneTeaser');
+  if (impact.sinceLastSmokeMs !== null && impact.nextMilestone) {
+    teaserBtn.hidden = false;
+    $('#teaserLabel').textContent = `Next milestone: ${impact.nextMilestone.label} · ${impact.nextMilestone.title}`;
+    $('#teaserPct').textContent = `${impact.nextMilestone.progressPct}%`;
+    $('#teaserFill').style.width = `${impact.nextMilestone.progressPct}%`;
+  } else if (impact.sinceLastSmokeMs !== null && !impact.nextMilestone) {
+    teaserBtn.hidden = false;
+    $('#teaserLabel').textContent = 'All 12 recovery milestones reached!';
+    $('#teaserPct').textContent = '100%';
+    $('#teaserFill').style.width = '100%';
+  } else {
+    teaserBtn.hidden = true;
   }
 
   // Today's 24h timeline strip
@@ -338,6 +363,125 @@ function renderInsightsView() {
 
   // Show helper to load sample data when completely empty
   $('#insightsSampleCard').hidden = state.events.length > 0;
+}
+
+const PERIOD_LABELS = {
+  hourly: 'Per hour',
+  daily: 'Per day',
+  weekly: 'Per week (7d)',
+  monthly: 'Per month (30d)',
+  yearly: 'Per year (365d)',
+};
+
+function renderImpactView() {
+  const now = Date.now();
+  const imp = computeQuitImpact(state.events, state.settings, now);
+  const period = state.impactPeriod;
+  const cur = imp.currency;
+
+  // Toggle active pills
+  $$('#impactPeriodGroup .pill').forEach((b) => b.classList.toggle('is-active', b.dataset.period === period));
+  $$('#milestoneFilterGroup .pill').forEach((b) => b.classList.toggle('is-active', b.dataset.horizon === state.milestoneHorizon));
+
+  // Streak hero card
+  $('#impactStreakTime').textContent = imp.sinceLastSmokeMs !== null ? formatDuration(imp.sinceLastSmokeMs) : 'None yet';
+  $('#impactMilestoneCount').textContent = `${imp.completedCount} / ${imp.totalMilestones}`;
+
+  if (imp.sinceLastSmokeMs !== null) {
+    $('#streakMoney').textContent = formatMoney(imp.streakSavings.money, cur);
+    $('#streakCigs').textContent = formatCount(imp.streakSavings.cigs);
+    $('#streakTimeSaved').textContent = formatMinutesAsTime(imp.streakSavings.minutes);
+  } else {
+    $('#streakMoney').textContent = '—';
+    $('#streakCigs').textContent = '—';
+    $('#streakTimeSaved').textContent = '—';
+  }
+
+  // Reduction bonus card (only when cutting back below baseline)
+  const redCard = $('#impactReductionCard');
+  if (imp.reduction) {
+    redCard.hidden = false;
+    $('#reductionBadge').textContent = `↓ ${imp.reduction.pct}% vs baseline`;
+    $('#reductionRate').textContent = `${formatCount(imp.reduction.recentPerDay)}/day recent`;
+    $('#reductionCopy').innerHTML = `At your last ${imp.reduction.recentWindowDays}-day pace (vs ${formatCount(imp.reduction.baselinePerDay)}/day baseline), you're already on track to save <strong>${formatMoney(imp.reduction.monthlyMoney, cur)}</strong>, avoid <strong>${formatCount(imp.reduction.monthlyCigs)}</strong> cigarettes, and reclaim <strong>${formatMinutesAsTime(imp.reduction.monthlyMinutes)}</strong> every month.`;
+  } else {
+    redCard.hidden = true;
+  }
+
+  // Baseline note
+  const srcNote =
+    imp.baselineSource === 'custom'
+      ? 'custom baseline'
+      : imp.baselineSource === 'logs'
+      ? `auto-estimated from your ${imp.loggedDaySpan}d log history`
+      : 'default estimate — customize below';
+  $('#impactBaselineNote').textContent = `Based on ${formatCount(imp.baselinePerDay)} cigs/day (${srcNote})`;
+
+  // Selected timeframe big tiles
+  const sel = imp.periods[period];
+  $('#impactMoneyVal').textContent = formatMoney(sel.money, cur);
+  $('#impactCigsVal').textContent = formatCount(sel.cigs);
+  $('#impactTimeVal').textContent = formatMinutesAsTime(sel.minutes);
+
+  // Full comparison table (Hourly, Daily, Weekly, Monthly, Yearly)
+  const tbody = $('#impactTableBody');
+  tbody.innerHTML = '';
+  for (const key of ['hourly', 'daily', 'weekly', 'monthly', 'yearly']) {
+    const p = imp.periods[key];
+    const tr = document.createElement('tr');
+    if (key === period) tr.className = 'is-selected';
+    tr.innerHTML = `
+      <td>${PERIOD_LABELS[key]}</td>
+      <td>${formatCount(p.cigs)}</td>
+      <td>${formatMoney(p.money, cur)}</td>
+      <td>${formatMinutesAsTime(p.minutes)}</td>
+    `;
+    tr.style.cursor = 'pointer';
+    tr.addEventListener('click', () => {
+      state.impactPeriod = key;
+      renderImpactView();
+    });
+    tbody.appendChild(tr);
+  }
+
+  // Health recovery milestones
+  const listEl = $('#milestoneList');
+  listEl.innerHTML = '';
+  const visible = imp.milestones.filter((m) => state.milestoneHorizon === 'all' || m.horizon === state.milestoneHorizon);
+  for (const m of visible) {
+    const item = document.createElement('div');
+    item.className = `milestone-item${m.done ? ' is-done' : ''}`;
+    const statusText = m.done
+      ? 'Reached ✓'
+      : imp.sinceLastSmokeMs === null
+      ? 'Log a smoke to start'
+      : `${m.progressPct}% · ${formatDuration(m.remainingMs)} left`;
+    item.innerHTML = `
+      <div class="milestone-item-head">
+        <div class="milestone-item-left">
+          <span class="milestone-badge">${m.label}</span>
+          <span class="milestone-title">${escHtml(m.title)}</span>
+        </div>
+        <span class="milestone-status">${statusText}</span>
+      </div>
+      <p class="milestone-detail">${escHtml(m.detail)}</p>
+      <div class="milestone-bar">
+        <div class="milestone-bar-fill" style="width:${m.progressPct}%"></div>
+      </div>
+    `;
+    listEl.appendChild(item);
+  }
+
+  // Sync assumptions inputs (only overwrite if not actively focused)
+  const syncInput = (id, val) => {
+    const el = $(id);
+    if (el && document.activeElement !== el) el.value = val;
+  };
+  syncInput('#impBaseline', state.settings.baselinePerDay ?? '');
+  syncInput('#impPricePack', state.settings.pricePerPack ?? 200);
+  syncInput('#impCigsPack', state.settings.cigsPerPack ?? 20);
+  syncInput('#impMinsCig', state.settings.minsPerCig ?? 6);
+  $$('#impCurrencyToggle button').forEach((b) => b.classList.toggle('is-active', b.dataset.cur === cur));
 }
 
 function renderHistoryView() {
@@ -657,6 +801,48 @@ function bindEvents() {
   // Bottom nav
   $$('.nav-item').forEach((n) => n.addEventListener('click', () => switchTab(n.dataset.tab)));
   $('#btnViewAllHistory').addEventListener('click', () => switchTab('history'));
+  $('#btnNextMilestoneTeaser').addEventListener('click', () => switchTab('impact'));
+
+  // Impact controls
+  $$('#impactPeriodGroup .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.impactPeriod = b.dataset.period;
+      renderImpactView();
+    });
+  });
+  $$('#milestoneFilterGroup .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.milestoneHorizon = b.dataset.horizon;
+      renderImpactView();
+    });
+  });
+  $$('#impCurrencyToggle button').forEach((b) => {
+    b.addEventListener('click', async () => {
+      state.settings = await saveSettings({ currency: b.dataset.cur });
+      renderImpactView();
+    });
+  });
+  $('#impBaseline').addEventListener('change', async (e) => {
+    const raw = e.target.value.trim();
+    const n = raw === '' ? null : Math.max(0.5, Math.min(100, Number(raw)));
+    state.settings = await saveSettings({ baselinePerDay: n && Number.isFinite(n) ? n : null });
+    renderImpactView();
+  });
+  $('#impPricePack').addEventListener('change', async (e) => {
+    const n = Math.max(0, Math.min(10000, Number(e.target.value)));
+    state.settings = await saveSettings({ pricePerPack: Number.isFinite(n) ? n : 200 });
+    renderImpactView();
+  });
+  $('#impCigsPack').addEventListener('change', async (e) => {
+    const n = Math.max(1, Math.min(50, Math.round(Number(e.target.value))));
+    state.settings = await saveSettings({ cigsPerPack: Number.isFinite(n) && n >= 1 ? n : 20 });
+    renderImpactView();
+  });
+  $('#impMinsCig').addEventListener('change', async (e) => {
+    const n = Math.max(1, Math.min(30, Math.round(Number(e.target.value))));
+    state.settings = await saveSettings({ minsPerCig: Number.isFinite(n) && n >= 1 ? n : 6 });
+    renderImpactView();
+  });
 
   // Quick buttons
   $('#btnQuickCraving').addEventListener('click', (e) => handleQuickLog('craving', e.currentTarget));
@@ -856,6 +1042,7 @@ async function bootstrap() {
   // Update live "time since" counters every 30s
   setInterval(() => {
     if (state.activeTab === 'track') renderTrackView();
+    else if (state.activeTab === 'impact') renderImpactView();
   }, 30000);
 
   registerServiceWorker();

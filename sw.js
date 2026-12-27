@@ -1,6 +1,6 @@
 // ClearLog Offline Service Worker (cache-first app shell).
 
-const CACHE_NAME = 'clearlog-v2';
+const CACHE_NAME = 'clearlog-v3';
 const ASSETS = [
   './',
   './index.html',
