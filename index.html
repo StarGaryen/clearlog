@@ -248,6 +248,59 @@
           <div class="chart-box" id="triggerChartBox"></div>
         </div>
 
+        <!-- Garmin Heart Rate Integration -->
+        <div class="card chart-card" id="hrSectionCard">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Garmin heart rate</h2>
+              <p class="card-sub" id="hrSubtitle">Import CSV or JSON exported from Garmin Connect</p>
+            </div>
+            <button type="button" class="text-btn" id="btnImportHrInline">Import</button>
+          </div>
+
+          <div id="hrEmptyState" class="hr-empty">
+            <p class="card-sub" style="margin:0 0 10px;">Overlay resting heart rate against daily smoking, inspect HR before vs. after cravings, and view a 24h curve — all offline on your device.</p>
+            <button type="button" class="btn-secondary btn-full" id="btnImportHrEmpty">Import Garmin HR (CSV / JSON)</button>
+          </div>
+
+          <div id="hrContent" hidden>
+            <div class="delta-row" id="hrTrendDeltas"></div>
+            <div class="chart-readout" id="hrTrendReadout">Line = Resting HR (bpm) · Bars = smoked/day</div>
+            <div class="chart-box" id="hrTrendChartBox"></div>
+
+            <div class="hr-event-grid" id="hrEventGrid">
+              <div class="hr-event-tile">
+                <span class="hr-event-lbl"><i class="dot dot-craving-bg"></i>Around cravings</span>
+                <strong class="hr-event-val" id="hrCravingDelta">—</strong>
+                <span class="hr-event-sub" id="hrCravingSub">15m before → 20m after</span>
+              </div>
+              <div class="hr-event-tile">
+                <span class="hr-event-lbl"><i class="dot dot-smoke-bg"></i>Around smokes</span>
+                <strong class="hr-event-val" id="hrSmokeDelta">—</strong>
+                <span class="hr-event-sub" id="hrSmokeSub">15m before → 20m after</span>
+              </div>
+            </div>
+
+            <div class="hr-overlay-head" id="hrOverlayHead" hidden>
+              <div>
+                <h3 class="hr-mini-title">24h heart rate & events</h3>
+                <div class="mini-legend">
+                  <span><i class="dot dot-hr-bg"></i>HR</span>
+                  <span><i class="dot dot-craving-bg"></i>Craving</span>
+                  <span><i class="dot dot-smoke-bg"></i>Smoke</span>
+                </div>
+              </div>
+              <div class="hr-day-nav">
+                <button type="button" class="icon-btn icon-btn-sm" id="btnHrPrevDay" aria-label="Previous day">‹</button>
+                <span class="hr-day-label" id="hrDayLabel">—</span>
+                <button type="button" class="icon-btn icon-btn-sm" id="btnHrNextDay" aria-label="Next day">›</button>
+              </div>
+            </div>
+            <div class="chart-readout" id="hrOverlayReadout" hidden></div>
+            <div class="chart-box" id="hrOverlayChartBox" hidden></div>
+          </div>
+        </div>
+
         <!-- Empty data helper on insights -->
         <div class="card empty-insights-card" id="insightsSampleCard" hidden>
           <p class="card-sub">Want to see how these charts look with a month of realistic patterns?</p>
@@ -604,12 +657,15 @@
           <button class="btn-secondary" id="btnExportJSON" type="button">Export JSON</button>
           <button class="btn-secondary" id="btnExportCSV" type="button">Export CSV</button>
           <button class="btn-secondary" id="btnImportJSON" type="button">Import JSON</button>
-          <button class="btn-secondary" id="btnLoadSampleSettings" type="button">Load Sample</button>
+          <button class="btn-secondary" id="btnImportGarminHR" type="button">Import Garmin HR</button>
         </div>
+        <button class="btn-secondary btn-full" id="btnLoadSampleSettings" type="button">Load 30-Day Sample Preview</button>
         <input type="file" id="importFileInput" accept="application/json,.json" hidden />
+        <input type="file" id="importHrFileInput" accept=".json,.csv,application/json,text/csv" hidden />
 
         <div class="danger-zone">
           <button class="btn-danger-ghost btn-full" id="btnClearSample" type="button" hidden>Remove Sample Preview Data</button>
+          <button class="btn-danger-ghost btn-full" id="btnClearHrData" type="button" hidden>Clear Heart Rate Data</button>
           <button class="btn-danger-ghost btn-full" id="btnClearAll" type="button">Clear All Local Data</button>
         </div>
 

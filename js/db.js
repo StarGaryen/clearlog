@@ -1,11 +1,15 @@
 // Local-first persistence using IndexedDB with localStorage fallback.
 
 const DB_NAME = 'clearlog_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_EVENTS = 'events';
 const STORE_SETTINGS = 'settings';
+const STORE_HR_SAMPLES = 'hr_samples';
+const STORE_HR_DAILY = 'hr_daily';
 const LS_EVENTS_KEY = 'clearlog_events_v1';
 const LS_SETTINGS_KEY = 'clearlog_settings_v1';
+const LS_HR_SAMPLES_KEY = 'clearlog_hr_samples_v1';
+const LS_HR_DAILY_KEY = 'clearlog_hr_daily_v1';
 
 export const DEFAULT_SETTINGS = {
   dailySmokeGoal: null,
@@ -83,6 +87,12 @@ export function initDB() {
         }
         if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
           db.createObjectStore(STORE_SETTINGS, { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains(STORE_HR_SAMPLES)) {
+          db.createObjectStore(STORE_HR_SAMPLES, { keyPath: 'ts' });
+        }
+        if (!db.objectStoreNames.contains(STORE_HR_DAILY)) {
+          db.createObjectStore(STORE_HR_DAILY, { keyPath: 'dateKey' });
         }
       };
       req.onsuccess = (e) => resolve(e.target.result);
@@ -280,18 +290,153 @@ export async function saveSettings(patch) {
   });
 }
 
-export function buildExportJSON(events, settings) {
+export function buildExportJSON(events, settings, hrSamples = [], hrDaily = []) {
   return JSON.stringify(
     {
       app: 'ClearLog',
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       settings,
       events,
+      hrSamples,
+      hrDaily,
     },
     null,
     2
   );
+}
+
+// ==================== Heart Rate Storage ====================
+
+function readLs(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLs(key, val) {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export async function getAllHrSamples() {
+  const db = await initDB();
+  if (useFallback || !db) {
+    return readLs(LS_HR_SAMPLES_KEY).sort((a, b) => a.ts - b.ts);
+  }
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_HR_SAMPLES, 'readonly');
+    const req = tx.objectStore(STORE_HR_SAMPLES).getAll();
+    req.onsuccess = () => {
+      const list = Array.isArray(req.result) ? req.result : [];
+      list.sort((a, b) => a.ts - b.ts);
+      resolve(list);
+    };
+    req.onerror = () => resolve(readLs(LS_HR_SAMPLES_KEY).sort((a, b) => a.ts - b.ts));
+  });
+}
+
+export async function getAllHrDaily() {
+  const db = await initDB();
+  if (useFallback || !db) {
+    return readLs(LS_HR_DAILY_KEY).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+  }
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_HR_DAILY, 'readonly');
+    const req = tx.objectStore(STORE_HR_DAILY).getAll();
+    req.onsuccess = () => {
+      const list = Array.isArray(req.result) ? req.result : [];
+      list.sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+      resolve(list);
+    };
+    req.onerror = () => resolve(readLs(LS_HR_DAILY_KEY).sort((a, b) => a.dateKey.localeCompare(b.dateKey)));
+  });
+}
+
+export async function saveHrDataBulk({ samples = [], daily = [] }) {
+  const db = await initDB();
+  if (useFallback || !db) {
+    const sMap = new Map(readLs(LS_HR_SAMPLES_KEY).map((s) => [s.ts, s]));
+    for (const s of samples) sMap.set(s.ts, s);
+    writeLs(LS_HR_SAMPLES_KEY, Array.from(sMap.values()));
+
+    const dMap = new Map(readLs(LS_HR_DAILY_KEY).map((d) => [d.dateKey, d]));
+    for (const d of daily) {
+      const prev = dMap.get(d.dateKey) || {};
+      dMap.set(d.dateKey, {
+        dateKey: d.dateKey,
+        restingHr: d.restingHr ?? prev.restingHr ?? null,
+        minHr: d.minHr ?? prev.minHr ?? null,
+        maxHr: d.maxHr ?? prev.maxHr ?? null,
+        avgHr: d.avgHr ?? prev.avgHr ?? null,
+        isSample: Boolean(d.isSample),
+      });
+    }
+    writeLs(LS_HR_DAILY_KEY, Array.from(dMap.values()));
+    return;
+  }
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_HR_SAMPLES, STORE_HR_DAILY], 'readwrite');
+    const sStore = tx.objectStore(STORE_HR_SAMPLES);
+    for (const s of samples) {
+      sStore.put({ ts: Number(s.ts), bpm: Number(s.bpm), isSample: Boolean(s.isSample) });
+    }
+    const dStore = tx.objectStore(STORE_HR_DAILY);
+    for (const d of daily) {
+      dStore.put({
+        dateKey: d.dateKey,
+        restingHr: d.restingHr ?? null,
+        minHr: d.minHr ?? null,
+        maxHr: d.maxHr ?? null,
+        avgHr: d.avgHr ?? null,
+        isSample: Boolean(d.isSample),
+      });
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function clearSampleHrData() {
+  const [samples, daily] = await Promise.all([getAllHrSamples(), getAllHrDaily()]);
+  const db = await initDB();
+  if (useFallback || !db) {
+    writeLs(LS_HR_SAMPLES_KEY, samples.filter((s) => !s.isSample));
+    writeLs(LS_HR_DAILY_KEY, daily.filter((d) => !d.isSample));
+    return;
+  }
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_HR_SAMPLES, STORE_HR_DAILY], 'readwrite');
+    const sStore = tx.objectStore(STORE_HR_SAMPLES);
+    for (const s of samples) if (s.isSample) sStore.delete(s.ts);
+    const dStore = tx.objectStore(STORE_HR_DAILY);
+    for (const d of daily) if (d.isSample) dStore.delete(d.dateKey);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function clearAllHrData() {
+  const db = await initDB();
+  if (useFallback || !db) {
+    writeLs(LS_HR_SAMPLES_KEY, []);
+    writeLs(LS_HR_DAILY_KEY, []);
+    return;
+  }
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_HR_SAMPLES, STORE_HR_DAILY], 'readwrite');
+    tx.objectStore(STORE_HR_SAMPLES).clear();
+    tx.objectStore(STORE_HR_DAILY).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
 }
 
 export function buildExportCSV(events) {

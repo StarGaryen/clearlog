@@ -1,6 +1,6 @@
 // ClearLog Offline Service Worker (cache-first app shell).
 
-const CACHE_NAME = 'clearlog-v3';
+const CACHE_NAME = 'clearlog-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -11,6 +11,7 @@ const ASSETS = [
   './js/analytics.js',
   './js/charts.js',
   './js/sample.js',
+  './js/garmin.js',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',

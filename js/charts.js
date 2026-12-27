@@ -1,6 +1,6 @@
 // Zero-dependency interactive SVG chart renderers (100% offline, sharp on high-DPI Android screens).
 
-import { formatHourLabel, formatHourRange } from './analytics.js';
+import { formatHourLabel, formatHourRange, formatTime } from './analytics.js';
 
 function svgEl(tag, attrs = {}) {
   const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -529,4 +529,279 @@ function escapeHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+// 7. Dual-axis Resting HR vs Daily Smoked Trend Chart
+export function renderRestingHrTrendChart(container, readoutEl, data) {
+  container.innerHTML = '';
+  const { points, metricLabel } = data;
+  const withHr = points.filter((p) => p.hr !== null);
+  if (withHr.length === 0) {
+    emptyState(container, 'No heart rate summaries in this date range.');
+    if (readoutEl) readoutEl.textContent = 'No HR data in selected range';
+    return;
+  }
+
+  const hrVals = withHr.map((p) => p.hr);
+  const hrMin = Math.floor((Math.min(...hrVals) - 4) / 5) * 5;
+  const hrMax = Math.ceil((Math.max(...hrVals) + 4) / 5) * 5;
+  const hrSpan = Math.max(5, hrMax - hrMin);
+  const smokeMax = Math.max(1, ...points.map((p) => p.smokes));
+
+  const W = 380;
+  const H = 190;
+  const padL = 32;
+  const padR = 12;
+  const padT = 14;
+  const padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const n = points.length;
+  const slotW = n > 1 ? plotW / n : plotW * 0.5;
+  const getX = (i) => (n > 1 ? padL + (i + 0.5) * slotW : padL + plotW / 2);
+  const getHrY = (v) => padT + plotH - ((v - hrMin) / hrSpan) * plotH;
+
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart-svg', role: 'img', 'aria-label': `${metricLabel} vs smoked count chart` });
+  const defs = svgEl('defs');
+  defs.innerHTML = `
+    <linearGradient id="gradHr" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="var(--hr)" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="var(--hr)" stop-opacity="0"/>
+    </linearGradient>
+  `;
+  svg.appendChild(defs);
+
+  // Horizontal gridlines (BPM scale)
+  for (let i = 0; i <= 2; i++) {
+    const val = hrMin + (hrSpan / 2) * i;
+    const y = getHrY(val);
+    svg.appendChild(svgEl('line', { x1: padL, y1: y, x2: W - padR, y2: y, class: i === 0 ? 'grid-baseline' : 'grid-line' }));
+    const lbl = svgEl('text', { x: padL - 5, y: y + 3.5, 'text-anchor': 'end', class: 'axis-text' });
+    lbl.textContent = String(Math.round(val));
+    svg.appendChild(lbl);
+  }
+
+  // Subtle daily smoke bars (scaled to bottom 45% of plot so HR line reads clearly)
+  const barW = Math.min(10, Math.max(2, slotW * 0.48));
+  points.forEach((p, i) => {
+    if (p.smokes > 0) {
+      const h = Math.max(3, (p.smokes / smokeMax) * (plotH * 0.44));
+      svg.appendChild(svgEl('rect', { x: getX(i) - barW / 2, y: padT + plotH - h, width: barW, height: h, rx: 1.5, class: 'trend-bar-smoke' }));
+    }
+  });
+
+  // Resting HR smooth line across valid points
+  const hrPts = points
+    .map((p, i) => (p.hr !== null ? { x: getX(i), y: getHrY(p.hr) } : null))
+    .filter(Boolean);
+  if (hrPts.length > 1) {
+    const d = smoothPath(hrPts);
+    const areaD = `${d} L ${hrPts[hrPts.length - 1].x.toFixed(1)} ${padT + plotH} L ${hrPts[0].x.toFixed(1)} ${padT + plotH} Z`;
+    svg.appendChild(svgEl('path', { d: areaD, fill: 'url(#gradHr)' }));
+    svg.appendChild(svgEl('path', { d, fill: 'none', class: 'line-hr' }));
+  } else if (hrPts.length === 1) {
+    svg.appendChild(svgEl('circle', { cx: hrPts[0].x, cy: hrPts[0].y, r: 4, class: 'dot-hr-outline' }));
+  }
+
+  // X-axis date ticks
+  const labelCount = Math.min(n, 5);
+  const labelIndices = new Set();
+  for (let k = 0; k < labelCount; k++) {
+    labelIndices.add(Math.round((k / Math.max(1, labelCount - 1)) * (n - 1)));
+  }
+  for (const idx of labelIndices) {
+    const lbl = svgEl('text', { x: getX(idx), y: H - 8, 'text-anchor': idx === 0 ? 'start' : idx === n - 1 ? 'end' : 'middle', class: 'axis-text' });
+    lbl.textContent = points[idx].axisLabel;
+    svg.appendChild(lbl);
+  }
+
+  // Interactive scrubber
+  const crosshair = svgEl('line', { x1: 0, y1: padT, x2: 0, y2: padT + plotH, class: 'crosshair', opacity: 0 });
+  const hDot = svgEl('circle', { r: 4.5, class: 'dot-hr-outline', opacity: 0 });
+  svg.appendChild(crosshair);
+  svg.appendChild(hDot);
+
+  const showPoint = (idx) => {
+    if (!readoutEl) return;
+    if (idx === null || idx < 0 || idx >= n) {
+      readoutEl.innerHTML = `Line = ${metricLabel} (bpm) · Bars = smoked/day (tap to inspect)`;
+      crosshair.setAttribute('opacity', '0');
+      hDot.setAttribute('opacity', '0');
+      return;
+    }
+    const p = points[idx];
+    const x = getX(idx).toFixed(1);
+    crosshair.setAttribute('x1', x);
+    crosshair.setAttribute('x2', x);
+    crosshair.setAttribute('opacity', '1');
+    if (p.hr !== null) {
+      hDot.setAttribute('cx', x);
+      hDot.setAttribute('cy', getHrY(p.hr).toFixed(1));
+      hDot.setAttribute('opacity', '1');
+    } else {
+      hDot.setAttribute('opacity', '0');
+    }
+    const hrTxt = p.hr !== null ? `<span class="txt-hr">${p.hr} bpm</span>` : '<span class="txt-dim">no HR</span>';
+    readoutEl.innerHTML = `<strong>${p.shortLabel}</strong> · ${hrTxt} · <span class="txt-smoke">${p.smokes} smoked</span>`;
+  };
+
+  const overlay = svgEl('rect', { x: padL, y: padT, width: plotW, height: plotH + padB, fill: 'transparent', class: 'chart-hit' });
+  const onPtr = (ev) => {
+    const rect = svg.getBoundingClientRect();
+    const relX = ((ev.clientX - rect.left) / rect.width) * W;
+    const idx = Math.max(0, Math.min(n - 1, Math.floor((relX - padL) / slotW)));
+    showPoint(idx);
+  };
+  overlay.addEventListener('pointerdown', onPtr);
+  overlay.addEventListener('pointermove', (ev) => {
+    if (ev.pointerType === 'mouse' || ev.buttons > 0) onPtr(ev);
+  });
+  overlay.addEventListener('pointerleave', () => showPoint(null));
+  svg.appendChild(overlay);
+
+  showPoint(null);
+  container.appendChild(svg);
+}
+
+// 8. 24-Hour Heart Rate + Craving/Smoke Overlay Chart
+export function renderHrOverlayChart(container, readoutEl, data, use24h = false) {
+  container.innerHTML = '';
+  const { samples, events, minHr, maxHr } = data;
+  if (!samples || samples.length === 0) {
+    emptyState(container, 'No intraday heart rate samples for this day.');
+    if (readoutEl) readoutEl.textContent = 'Daily summary only — import timestamped HR for 24h curve';
+    return;
+  }
+
+  // Downsample gently for crisp SVG rendering if > 300 points
+  const step = Math.max(1, Math.ceil(samples.length / 280));
+  const plotted = samples.filter((_, i) => i % step === 0 || i === samples.length - 1);
+
+  const yMin = Math.floor((minHr - 5) / 10) * 10;
+  const yMax = Math.ceil((maxHr + 5) / 10) * 10;
+  const ySpan = Math.max(10, yMax - yMin);
+
+  const W = 380;
+  const H = 190;
+  const padL = 32;
+  const padR = 10;
+  const padT = 14;
+  const padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const xForHour = (h) => padL + (h / 24) * plotW;
+  const yForBpm = (b) => padT + plotH - ((b - yMin) / ySpan) * plotH;
+
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart-svg', role: 'img', 'aria-label': '24-hour heart rate and events overlay' });
+  const defs = svgEl('defs');
+  defs.innerHTML = `
+    <linearGradient id="gradHrDay" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="var(--hr)" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="var(--hr)" stop-opacity="0"/>
+    </linearGradient>
+  `;
+  svg.appendChild(defs);
+
+  // Horizontal gridlines
+  for (let i = 0; i <= 2; i++) {
+    const val = yMin + (ySpan / 2) * i;
+    const y = yForBpm(val);
+    svg.appendChild(svgEl('line', { x1: padL, y1: y, x2: W - padR, y2: y, class: i === 0 ? 'grid-baseline' : 'grid-line' }));
+    const lbl = svgEl('text', { x: padL - 5, y: y + 3.5, 'text-anchor': 'end', class: 'axis-text' });
+    lbl.textContent = String(Math.round(val));
+    svg.appendChild(lbl);
+  }
+
+  // Hour ticks
+  [0, 4, 8, 12, 16, 20, 24].forEach((h) => {
+    const x = xForHour(h);
+    const lbl = svgEl('text', { x, y: H - 8, 'text-anchor': h === 0 ? 'start' : h === 24 ? 'end' : 'middle', class: 'axis-text' });
+    lbl.textContent = h === 24 ? (use24h ? '24' : '12a') : formatHourLabel(h, use24h);
+    svg.appendChild(lbl);
+  });
+
+  // HR line path (split when gap > 90 min so watch-off periods don't draw fake straight lines)
+  let pathD = '';
+  let prev = null;
+  for (const s of plotted) {
+    const x = xForHour(s.hourFrac).toFixed(1);
+    const y = yForBpm(s.bpm).toFixed(1);
+    if (!prev || s.ts - prev.ts > 90 * 60000) pathD += ` M ${x} ${y}`;
+    else pathD += ` L ${x} ${y}`;
+    prev = s;
+  }
+  svg.appendChild(svgEl('path', { d: pathD.trim(), fill: 'none', class: 'line-hr-thin' }));
+
+  // Helper to estimate BPM at event hour
+  const nearestBpm = (ts) => {
+    let best = samples[0];
+    let bestDiff = Math.abs(samples[0].ts - ts);
+    for (const s of samples) {
+      const diff = Math.abs(s.ts - ts);
+      if (diff < bestDiff) { best = s; bestDiff = diff; }
+    }
+    return best.bpm;
+  };
+
+  // Overlay logged cravings and smokes right onto the HR curve
+  for (const e of events) {
+    const ex = xForHour(e.hourFrac).toFixed(1);
+    const ey = yForBpm(nearestBpm(e.timestamp)).toFixed(1);
+    const isCrave = e.type === 'craving';
+    svg.appendChild(svgEl('line', {
+      x1: ex, y1: padT, x2: ex, y2: padT + plotH,
+      class: isCrave ? 'event-guide-crave' : 'event-guide-smoke',
+    }));
+    svg.appendChild(svgEl('circle', {
+      cx: ex, cy: ey, r: isCrave ? 4 : 4.6,
+      class: isCrave ? 'dot-craving-outline' : 'dot-smoke-outline',
+    }));
+  }
+
+  // Interactive scrubber
+  const crosshair = svgEl('line', { x1: 0, y1: padT, x2: 0, y2: padT + plotH, class: 'crosshair', opacity: 0 });
+  const hDot = svgEl('circle', { r: 4.5, class: 'dot-hr-outline', opacity: 0 });
+  svg.appendChild(crosshair);
+  svg.appendChild(hDot);
+
+  const showSample = (s) => {
+    if (!readoutEl) return;
+    if (!s) {
+      readoutEl.innerHTML = `<span class="txt-hr">${minHr}–${maxHr} bpm</span> · Avg <strong>${data.avgHr}</strong> · Tap/drag curve to inspect`;
+      crosshair.setAttribute('opacity', '0');
+      hDot.setAttribute('opacity', '0');
+      return;
+    }
+    const x = xForHour(s.hourFrac).toFixed(1);
+    crosshair.setAttribute('x1', x);
+    crosshair.setAttribute('x2', x);
+    crosshair.setAttribute('opacity', '1');
+    hDot.setAttribute('cx', x);
+    hDot.setAttribute('cy', yForBpm(s.bpm).toFixed(1));
+    hDot.setAttribute('opacity', '1');
+    readoutEl.innerHTML = `<strong>${formatTime(s.ts, use24h)}</strong> · <span class="txt-hr">${s.bpm} bpm</span>`;
+  };
+
+  const overlay = svgEl('rect', { x: padL, y: padT, width: plotW, height: plotH + padB, fill: 'transparent', class: 'chart-hit' });
+  const onPtr = (ev) => {
+    const rect = svg.getBoundingClientRect();
+    const relX = ((ev.clientX - rect.left) / rect.width) * W;
+    const hour = Math.max(0, Math.min(24, ((relX - padL) / plotW) * 24));
+    let best = samples[0];
+    let bestDiff = Math.abs(samples[0].hourFrac - hour);
+    for (const s of samples) {
+      const diff = Math.abs(s.hourFrac - hour);
+      if (diff < bestDiff) { best = s; bestDiff = diff; }
+    }
+    showSample(best);
+  };
+  overlay.addEventListener('pointerdown', onPtr);
+  overlay.addEventListener('pointermove', (ev) => {
+    if (ev.pointerType === 'mouse' || ev.buttons > 0) onPtr(ev);
+  });
+  overlay.addEventListener('pointerleave', () => showSample(null));
+  svg.appendChild(overlay);
+
+  showSample(null);
+  container.appendChild(svg);
 }

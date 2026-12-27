@@ -641,3 +641,167 @@ export function computeQuitImpact(events, settings = {}, now = Date.now()) {
     totalCravings: events.filter((e) => e.type === 'craving').length,
   };
 }
+
+// ==================== Heart Rate Correlations ====================
+
+export function computeHrDailyTrend(hrDaily, events, days = 30, now = Date.now()) {
+  if (!hrDaily || !hrDaily.length) {
+    return { points: [], hasResting: false, metricLabel: 'Resting HR', latestHr: null, deltaBpm: null };
+  }
+
+  const todayStart = startOfLocalDay(now);
+  let numDays = days;
+  if (!numDays || numDays <= 0) {
+    const earliest = Math.min(...hrDaily.map((d) => parseLocalDateKey(d.dateKey).getTime()));
+    numDays = Math.max(7, Math.floor((todayStart - earliest) / DAY_MS) + 1);
+  }
+  const startTs = todayStart - (numDays - 1) * DAY_MS;
+
+  const hrMap = new Map(hrDaily.map((d) => [d.dateKey, d]));
+  const smokeMap = new Map();
+  for (const e of events) {
+    if (e.type !== 'smoke') continue;
+    const dk = toLocalDateKey(e.timestamp);
+    smokeMap.set(dk, (smokeMap.get(dk) || 0) + 1);
+  }
+
+  const hasResting = hrDaily.some((d) => Number.isFinite(d.restingHr) && d.restingHr > 0);
+  const metricLabel = hasResting ? 'Resting HR' : 'Avg HR';
+
+  const points = [];
+  for (let i = 0; i < numDays; i++) {
+    const ts = startTs + i * DAY_MS;
+    const dk = toLocalDateKey(ts);
+    const rec = hrMap.get(dk);
+    const hrVal = rec ? (hasResting ? rec.restingHr : rec.avgHr) : null;
+    const d = new Date(ts);
+    points.push({
+      dateKey: dk,
+      shortLabel: numDays <= 14 ? `${d.toLocaleDateString(undefined, { weekday: 'short' })} ${d.getDate()}` : `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}`,
+      axisLabel: numDays <= 7 ? d.toLocaleDateString(undefined, { weekday: 'short' }) : `${d.getMonth() + 1}/${d.getDate()}`,
+      hr: Number.isFinite(hrVal) && hrVal > 0 ? hrVal : null,
+      smokes: smokeMap.get(dk) || 0,
+    });
+  }
+
+  const withHr = points.filter((p) => p.hr !== null);
+  const latestHr = withHr.length ? withHr[withHr.length - 1].hr : null;
+  let deltaBpm = null;
+  if (withHr.length >= 4) {
+    const mid = Math.floor(withHr.length / 2);
+    const earlyAvg = withHr.slice(0, mid).reduce((s, p) => s + p.hr, 0) / mid;
+    const recentAvg = withHr.slice(mid).reduce((s, p) => s + p.hr, 0) / (withHr.length - mid);
+    deltaBpm = Math.round((recentAvg - earlyAvg) * 10) / 10;
+  }
+
+  return { points, hasResting, metricLabel, latestHr, deltaBpm, matchedDays: withHr.length };
+}
+
+export function computeHrAroundEvents(hrSamples, events, beforeMin = 15, afterMin = 20) {
+  if (!hrSamples || !hrSamples.length || !events || !events.length) {
+    return { craving: null, smoke: null };
+  }
+  const sorted = hrSamples.slice().sort((a, b) => a.ts - b.ts);
+  const beforeMs = beforeMin * 60000;
+  const afterMs = afterMin * 60000;
+
+  // Binary search first sample with ts >= target
+  const lowerBound = (target) => {
+    let lo = 0;
+    let hi = sorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (sorted[mid].ts < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  const acc = {
+    craving: { bSum: 0, bCnt: 0, aSum: 0, aCnt: 0, matched: 0 },
+    smoke: { bSum: 0, bCnt: 0, aSum: 0, aCnt: 0, matched: 0 },
+  };
+
+  for (const e of events) {
+    const bucket = acc[e.type];
+    if (!bucket) continue;
+    let idx = lowerBound(e.timestamp - beforeMs);
+    let bs = 0, bc = 0, as = 0, ac = 0;
+    while (idx < sorted.length && sorted[idx].ts <= e.timestamp + afterMs) {
+      const s = sorted[idx];
+      if (s.ts < e.timestamp) { bs += s.bpm; bc++; }
+      else { as += s.bpm; ac++; }
+      idx++;
+    }
+    if (bc > 0 && ac > 0) {
+      bucket.bSum += bs / bc;
+      bucket.bCnt++;
+      bucket.aSum += as / ac;
+      bucket.aCnt++;
+      bucket.matched++;
+    }
+  }
+
+  const finish = (b) => {
+    if (!b.matched) return null;
+    const before = b.bSum / b.bCnt;
+    const after = b.aSum / b.aCnt;
+    return {
+      before: Math.round(before),
+      after: Math.round(after),
+      delta: Math.round((after - before) * 10) / 10,
+      matched: b.matched,
+    };
+  };
+
+  return { craving: finish(acc.craving), smoke: finish(acc.smoke) };
+}
+
+export function getHrAvailableDates(hrSamples) {
+  if (!hrSamples || !hrSamples.length) return [];
+  const set = new Set();
+  for (const s of hrSamples) set.add(toLocalDateKey(s.ts));
+  return Array.from(set).sort();
+}
+
+export function computeDayHrOverlay(hrSamples, events, dateKey) {
+  if (!dateKey || !hrSamples || !hrSamples.length) {
+    return { dateKey, samples: [], events: [], minHr: null, maxHr: null, avgHr: null };
+  }
+  const daySamples = hrSamples
+    .filter((s) => toLocalDateKey(s.ts) === dateKey)
+    .sort((a, b) => a.ts - b.ts)
+    .map((s) => {
+      const d = new Date(s.ts);
+      return { ts: s.ts, bpm: s.bpm, hourFrac: d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600 };
+    });
+
+  const dayEvents = events
+    .filter((e) => toLocalDateKey(e.timestamp) === dateKey)
+    .map((e) => {
+      const d = new Date(e.timestamp);
+      return { ...e, hourFrac: d.getHours() + d.getMinutes() / 60 };
+    });
+
+  if (!daySamples.length) {
+    return { dateKey, samples: [], events: dayEvents, minHr: null, maxHr: null, avgHr: null };
+  }
+
+  let minHr = daySamples[0].bpm;
+  let maxHr = daySamples[0].bpm;
+  let sum = 0;
+  for (const s of daySamples) {
+    if (s.bpm < minHr) minHr = s.bpm;
+    if (s.bpm > maxHr) maxHr = s.bpm;
+    sum += s.bpm;
+  }
+
+  return {
+    dateKey,
+    samples: daySamples,
+    events: dayEvents,
+    minHr,
+    maxHr,
+    avgHr: Math.round(sum / daySamples.length),
+  };
+}

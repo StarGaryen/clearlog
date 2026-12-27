@@ -13,6 +13,11 @@ import {
   saveSettings,
   buildExportJSON,
   buildExportCSV,
+  getAllHrSamples,
+  getAllHrDaily,
+  saveHrDataBulk,
+  clearSampleHrData,
+  clearAllHrData,
 } from './db.js';
 import {
   TRIGGERS,
@@ -35,6 +40,10 @@ import {
   formatMoney,
   formatCount,
   formatMinutesAsTime,
+  computeHrDailyTrend,
+  computeHrAroundEvents,
+  getHrAvailableDates,
+  computeDayHrOverlay,
 } from './analytics.js';
 import {
   renderMiniTodayStrip,
@@ -43,8 +52,11 @@ import {
   renderTrendChart,
   renderWeekdayChart,
   renderTriggerChart,
+  renderRestingHrTrendChart,
+  renderHrOverlayChart,
 } from './charts.js';
 import { generateSampleEvents } from './sample.js';
+import { parseGarminHeartRateFile, generateSampleHeartRate } from './garmin.js';
 
 const INTENSITY_LABELS = {
   1: '1 · Very mild',
@@ -56,6 +68,9 @@ const INTENSITY_LABELS = {
 
 const state = {
   events: [],
+  hrSamples: [],
+  hrDaily: [],
+  hrOverlayDate: null,
   settings: { ...DEFAULT_SETTINGS },
   activeTab: 'track',
   // Insights filters
@@ -150,7 +165,11 @@ function switchTab(tab) {
 }
 
 function hasSampleData() {
-  return state.events.some((e) => e.isSample);
+  return state.events.some((e) => e.isSample) || state.hrDaily.some((d) => d.isSample);
+}
+
+function hasHrData() {
+  return state.hrSamples.length > 0 || state.hrDaily.length > 0;
 }
 
 function updateHeaderAndBanner() {
@@ -160,6 +179,7 @@ function updateHeaderAndBanner() {
   const sample = hasSampleData();
   $('#sampleBanner').hidden = !sample;
   $('#btnClearSample').hidden = !sample;
+  $('#btnClearHrData').hidden = !hasHrData();
 }
 
 function renderActiveView() {
@@ -361,8 +381,86 @@ function renderInsightsView() {
   renderWeekdayChart($('#weekdayChartBox'), computeWeekdayDistribution(state.events, days, now));
   renderTriggerChart($('#triggerChartBox'), computeTriggerStats(state.events, days, now));
 
+  // Garmin Heart Rate section
+  renderHrInsights(days, now);
+
   // Show helper to load sample data when completely empty
   $('#insightsSampleCard').hidden = state.events.length > 0;
+}
+
+function renderHrInsights(days, now) {
+  const hasAny = hasHrData();
+  $('#hrEmptyState').hidden = hasAny;
+  $('#hrContent').hidden = !hasAny;
+
+  if (!hasAny) {
+    $('#hrSubtitle').textContent = 'Import CSV or JSON exported from Garmin Connect';
+    return;
+  }
+
+  const dayCount = state.hrDaily.length;
+  const sampleCount = state.hrSamples.length;
+  const dayWord = dayCount === 1 ? 'day' : 'days';
+  $('#hrSubtitle').textContent = sampleCount
+    ? `${sampleCount.toLocaleString()} readings · ${dayCount} ${dayWord} stored offline`
+    : `${dayCount} daily ${dayCount === 1 ? 'summary' : 'summaries'} stored offline`;
+
+  // Resting HR / Avg HR vs Smoked trend
+  const trend = computeHrDailyTrend(state.hrDaily, state.events, days, now);
+  const deltaEl = $('#hrTrendDeltas');
+  deltaEl.innerHTML = '';
+  if (trend.latestHr !== null) {
+    const c = document.createElement('span');
+    c.className = 'info-chip is-hr';
+    c.textContent = `Latest ${trend.metricLabel}: ${trend.latestHr} bpm`;
+    deltaEl.appendChild(c);
+  }
+  if (trend.deltaBpm !== null) {
+    const c = document.createElement('span');
+    const down = trend.deltaBpm < 0;
+    const arrow = down ? '↓' : trend.deltaBpm > 0 ? '↑' : '→';
+    c.className = `info-chip ${down ? 'is-good' : trend.deltaBpm > 0 ? 'is-warn' : ''}`;
+    c.textContent = `${trend.metricLabel} ${arrow} ${Math.abs(trend.deltaBpm)} bpm`;
+    deltaEl.appendChild(c);
+  }
+  renderRestingHrTrendChart($('#hrTrendChartBox'), $('#hrTrendReadout'), trend);
+
+  // HR before vs after events
+  const around = computeHrAroundEvents(state.hrSamples, state.events);
+  const paintAround = (valId, subId, rec) => {
+    if (!rec) {
+      $(valId).textContent = '—';
+      $(subId).textContent = sampleCount ? 'No nearby samples yet' : 'Needs timestamped HR';
+      return;
+    }
+    const sign = rec.delta > 0 ? '+' : '';
+    $(valId).textContent = `${sign}${rec.delta} bpm`;
+    $(subId).textContent = `${rec.before} → ${rec.after} bpm (${rec.matched} event${rec.matched === 1 ? '' : 's'})`;
+  };
+  paintAround('#hrCravingDelta', '#hrCravingSub', around.craving);
+  paintAround('#hrSmokeDelta', '#hrSmokeSub', around.smoke);
+
+  // 24h Heart Rate & Events Overlay
+  const dates = getHrAvailableDates(state.hrSamples);
+  const hasOverlay = dates.length > 0;
+  $('#hrOverlayHead').hidden = !hasOverlay;
+  $('#hrOverlayReadout').hidden = !hasOverlay;
+  $('#hrOverlayChartBox').hidden = !hasOverlay;
+
+  if (hasOverlay) {
+    if (!state.hrOverlayDate || !dates.includes(state.hrOverlayDate)) {
+      state.hrOverlayDate = dates[dates.length - 1];
+    }
+    const idx = dates.indexOf(state.hrOverlayDate);
+    $('#hrDayLabel').textContent = formatDayHeading(state.hrOverlayDate, now);
+    $('#btnHrPrevDay').disabled = idx <= 0;
+    $('#btnHrNextDay').disabled = idx >= dates.length - 1;
+    $('#btnHrPrevDay').style.opacity = idx <= 0 ? '0.35' : '1';
+    $('#btnHrNextDay').style.opacity = idx >= dates.length - 1 ? '0.35' : '1';
+
+    const overlayData = computeDayHrOverlay(state.hrSamples, state.events, state.hrOverlayDate);
+    renderHrOverlayChart($('#hrOverlayChartBox'), $('#hrOverlayReadout'), overlayData, state.settings.use24h);
+  }
 }
 
 const PERIOD_LABELS = {
@@ -742,29 +840,58 @@ async function handleLoadSample() {
     showToast('Sample data is already loaded', [], 2200);
     return;
   }
-  const items = generateSampleEvents(Date.now());
+  const now = Date.now();
+  const items = generateSampleEvents(now);
   await addEventsBulk(items);
-  state.events = await getAllEvents();
+  const hrSample = generateSampleHeartRate(items, now);
+  await saveHrDataBulk(hrSample);
+  [state.events, state.hrSamples, state.hrDaily] = await Promise.all([
+    getAllEvents(),
+    getAllHrSamples(),
+    getAllHrDaily(),
+  ]);
+  state.hrOverlayDate = null;
   renderActiveView();
-  showToast(`Loaded ${items.length} sample events for preview`, [], 3000);
+  showToast(`Loaded ${items.length} sample events + HR preview`, [], 3000);
 }
 
 async function handleClearSample() {
   const count = await clearSampleEvents();
-  state.events = await getAllEvents();
+  await clearSampleHrData();
+  [state.events, state.hrSamples, state.hrDaily] = await Promise.all([
+    getAllEvents(),
+    getAllHrSamples(),
+    getAllHrDaily(),
+  ]);
+  state.hrOverlayDate = null;
   renderActiveView();
-  showToast(count ? `Removed ${count} sample events` : 'No sample events found', [], 2600);
+  showToast(count ? `Removed ${count} sample events & sample HR` : 'Sample preview removed', [], 2600);
+}
+
+async function handleClearHrData() {
+  if (!hasHrData()) return;
+  const ok = window.confirm('Delete all imported Garmin heart rate data from this device?');
+  if (!ok) return;
+  await clearAllHrData();
+  state.hrSamples = [];
+  state.hrDaily = [];
+  state.hrOverlayDate = null;
+  renderActiveView();
+  showToast('Heart rate data cleared', [], 2400);
 }
 
 async function handleClearAll() {
-  if (!state.events.length) {
+  if (!state.events.length && !hasHrData()) {
     showToast('No data to clear', [], 2000);
     return;
   }
-  const ok = window.confirm(`Delete all ${state.events.length} logged events from this device? This cannot be undone.`);
+  const ok = window.confirm(`Delete all ${state.events.length} logged events and any heart rate data from this device? This cannot be undone.`);
   if (!ok) return;
-  await clearAllEvents();
+  await Promise.all([clearAllEvents(), clearAllHrData()]);
   state.events = [];
+  state.hrSamples = [];
+  state.hrDaily = [];
+  state.hrOverlayDate = null;
   renderActiveView();
   closeSettings();
   showToast('All local data cleared', [], 2500);
@@ -777,13 +904,45 @@ async function handleImportJSON(file) {
     const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.events) ? parsed.events : null;
     if (!list) throw new Error('Invalid format');
     const valid = list.filter((e) => e && (e.type === 'craving' || e.type === 'smoke') && Number.isFinite(Number(e.timestamp)));
-    if (!valid.length) throw new Error('No valid events found');
-    await addEventsBulk(valid);
-    state.events = await getAllEvents();
+    if (valid.length) await addEventsBulk(valid);
+
+    let hrImported = 0;
+    if (Array.isArray(parsed.hrSamples) || Array.isArray(parsed.hrDaily)) {
+      await saveHrDataBulk({
+        samples: Array.isArray(parsed.hrSamples) ? parsed.hrSamples : [],
+        daily: Array.isArray(parsed.hrDaily) ? parsed.hrDaily : [],
+      });
+      hrImported = (parsed.hrSamples || []).length + (parsed.hrDaily || []).length;
+    }
+
+    if (!valid.length && !hrImported) throw new Error('No valid events found');
+    [state.events, state.hrSamples, state.hrDaily] = await Promise.all([
+      getAllEvents(),
+      getAllHrSamples(),
+      getAllHrDaily(),
+    ]);
     renderActiveView();
-    showToast(`Imported ${valid.length} events`, [], 3000);
+    showToast(`Imported ${valid.length} events${hrImported ? ' + HR data' : ''}`, [], 3000);
   } catch (err) {
     showToast(`Import failed: ${err.message}`, [], 3500);
+  }
+}
+
+async function handleImportGarminHR(file) {
+  try {
+    const text = await file.text();
+    const parsed = parseGarminHeartRateFile(text, file.name);
+    await saveHrDataBulk({ samples: parsed.samples, daily: parsed.daily });
+    [state.hrSamples, state.hrDaily] = await Promise.all([getAllHrSamples(), getAllHrDaily()]);
+    const dates = getHrAvailableDates(state.hrSamples);
+    if (dates.length) state.hrOverlayDate = dates[dates.length - 1];
+    switchTab('insights');
+    const summary = parsed.samples.length
+      ? `${parsed.samples.length.toLocaleString()} HR readings (${parsed.daily.length}d)`
+      : `${parsed.daily.length} daily HR summaries`;
+    showToast(`Imported ${summary} from ${parsed.format}`, [], 3600);
+  } catch (err) {
+    showToast(`Garmin import failed: ${err.message}`, [], 4500);
   }
 }
 
@@ -954,7 +1113,11 @@ function bindEvents() {
   // Backup & data actions
   $('#btnExportJSON').addEventListener('click', () => {
     const date = toDateInputValue(Date.now());
-    downloadFile(buildExportJSON(state.events, state.settings), `clearlog-backup-${date}.json`, 'application/json');
+    downloadFile(
+      buildExportJSON(state.events, state.settings, state.hrSamples, state.hrDaily),
+      `clearlog-backup-${date}.json`,
+      'application/json'
+    );
     showToast('Exported JSON backup', [], 2200);
   });
   $('#btnExportCSV').addEventListener('click', () => {
@@ -968,12 +1131,41 @@ function bindEvents() {
     if (file) handleImportJSON(file);
     e.target.value = '';
   });
+  const triggerHrImport = () => $('#importHrFileInput').click();
+  $('#btnImportGarminHR').addEventListener('click', triggerHrImport);
+  $('#btnImportHrInline').addEventListener('click', triggerHrImport);
+  $('#btnImportHrEmpty').addEventListener('click', triggerHrImport);
+  $('#importHrFileInput').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) handleImportGarminHR(file);
+    e.target.value = '';
+  });
+  $('#btnHrPrevDay').addEventListener('click', () => {
+    const dates = getHrAvailableDates(state.hrSamples);
+    const idx = dates.indexOf(state.hrOverlayDate);
+    if (idx > 0) {
+      state.hrOverlayDate = dates[idx - 1];
+      renderHrInsights(state.insightRange, Date.now());
+    }
+  });
+  $('#btnHrNextDay').addEventListener('click', () => {
+    const dates = getHrAvailableDates(state.hrSamples);
+    const idx = dates.indexOf(state.hrOverlayDate);
+    if (idx >= 0 && idx < dates.length - 1) {
+      state.hrOverlayDate = dates[idx + 1];
+      renderHrInsights(state.insightRange, Date.now());
+    }
+  });
   $('#btnLoadSampleSettings').addEventListener('click', async () => {
     await handleLoadSample();
     closeSettings();
   });
   $('#btnClearSample').addEventListener('click', async () => {
     await handleClearSample();
+    closeSettings();
+  });
+  $('#btnClearHrData').addEventListener('click', async () => {
+    await handleClearHrData();
     closeSettings();
   });
   $('#btnClearAll').addEventListener('click', handleClearAll);
@@ -1033,7 +1225,11 @@ async function bootstrap() {
 
   state.settings = await getSettings();
   applyTheme();
-  state.events = await getAllEvents();
+  [state.events, state.hrSamples, state.hrDaily] = await Promise.all([
+    getAllEvents(),
+    getAllHrSamples(),
+    getAllHrDaily(),
+  ]);
   renderActiveView();
 
   // Handle Android home-screen shortcut launch (?quick=craving | ?quick=smoke)
